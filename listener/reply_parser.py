@@ -13,9 +13,13 @@ Estrategia (en orden):
 
 import re
 
-# Detecta linea tipo "Field: ..." (Outlook style + headers en general).
+# Detecta linea tipo "Field: ..." (Outlook style + headers) o quote-intro ("On ... wrote:").
 _HEADER_LINE = re.compile(
-    r"^(From|Sent|To|Subject|De|Enviado|Para|Asunto|On|El|Le|Am|Em):?\s",
+    r"^(?:"
+    r"(?:From|Sent|To|Subject|De|Enviado|Para|Asunto):\s"
+    r"|(?:On|El|Le|Am|Em)\s+.+\b(?:wrote|escribi[oó]|écrit|schrieb|escreveu)\s*:\s*$"
+    r"|(?:On|El|Le|Am|Em)\s+(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun|lun|mar|mi[eé]|jue|vie|s[aá]b|dom|\d{1,2}\b).*(?:wrote|escribi[oó]|écrit|schrieb|escreveu|\d{4})"
+    r")",
     re.IGNORECASE,
 )
 
@@ -51,8 +55,8 @@ def _strip_quoted(body: str) -> str:
         if stripped.startswith(">"):
             continue
         if _HEADER_LINE.match(stripped):
-            # Si la PRIMERA linea es un header, dropear todo (no hay reply)
-            continue
+            # Todo lo que sigue tras un header o quote-intro en el mismo paragraph es cita.
+            break
         if _SEPARATOR_LINE.match(stripped):
             break
         keep.append(line)

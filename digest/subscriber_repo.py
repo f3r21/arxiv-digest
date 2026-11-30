@@ -38,6 +38,9 @@ def _conn() -> Iterator[sqlite3.Connection]:
     try:
         yield c
         c.commit()
+    except BaseException:
+        c.rollback()
+        raise
     finally:
         c.close()
 
@@ -106,14 +109,22 @@ def get_unseen_for(subscriber_id: int, arxiv_ids: list[str]) -> set[str]:
 
 def record_delivery(
     subscriber_id: int, issue: int, papers: list[dict[str, Any]]
-) -> None:
+) -> bool:
     """Persist a sent digest: reply snapshot plus seen marks, atomically.
 
     Call only after the email was accepted by SMTP. Both writes share one
     connection and one commit, so either both land or neither does.
+    Returns False when the subscriber no longer exists or is unsubscribed.
     """
     payload = json.dumps(papers, ensure_ascii=False)
     with _conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute(
+            "SELECT 1 FROM subscribers WHERE id = ? AND unsubscribed_at IS NULL",
+            (subscriber_id,),
+        ).fetchone()
+        if row is None:
+            return False
         c.execute(
             """
             INSERT INTO subscriber_last_digest
@@ -131,6 +142,7 @@ def record_delivery(
             "(subscriber_id, arxiv_id) VALUES (?, ?)",
             [(subscriber_id, p["arxiv_id"]) for p in papers],
         )
+    return True
 
 
 def prune_seen_older_than(days: int) -> int:

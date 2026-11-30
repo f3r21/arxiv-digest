@@ -270,11 +270,16 @@ def run_digest() -> None:
                 picked,
                 issue,
             )
-            record_delivery(sub.id, issue, picked)
+            recorded = record_delivery(sub.id, issue, picked)
+            if not recorded:
+                logger.info(
+                    "PROFILE: sub id=%d unsubscribed mid-run; delivery state skipped",
+                    sub.id,
+                )
             total_sent += len(picked)
             sent_count += 1
             # snapshot publico para /preview: si es el seed, lo usamos
-            if sub.id == SEED_SUBSCRIBER_ID:
+            if recorded and sub.id == SEED_SUBSCRIBER_ID:
                 _write_public_preview(issue, picked)
         except Exception as exc:
             failed_count += 1

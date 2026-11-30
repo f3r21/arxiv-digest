@@ -60,7 +60,7 @@ class FakeSMTP:
     def __exit__(self, *exc):
         return False
 
-    def starttls(self):
+    def starttls(self, context=None):
         pass
 
     def login(self, user, password):
@@ -358,3 +358,121 @@ def test_startup_with_run_now_skips_catch_up(env, monkeypatch):
 
     assert len(fetches) == 1
     assert (env["tmp"] / "alive").exists()
+
+
+@pytest.mark.parametrize("with_foreign_keys", [False, True], ids=["fk-less", "fk-cascade"])
+def test_mid_run_purge_leaves_zero_orphans_and_pings_ok(
+    tmp_path, monkeypatch, with_foreign_keys
+):
+    """Purging a subscriber between list_active_subscribers() and record_delivery()
+    must not fail the run or leave orphan rows, with or without FK CASCADE."""
+    db_path = tmp_path / "subscribers.db"
+    monkeypatch.setattr(subscriber_repo, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(subscriber_repo, "DB_PATH", db_path)
+    monkeypatch.setattr(main, "ARCHIVE_DIR", tmp_path / "archive")
+    monkeypatch.setattr(main, "PUBLIC_PREVIEW_PATH", tmp_path / "preview.json")
+    monkeypatch.delenv("TRANSLATOR_URL", raising=False)
+
+    fk_clause = " REFERENCES subscribers(id) ON DELETE CASCADE" if with_foreign_keys else ""
+    with sqlite3.connect(db_path) as c:
+        c.executescript(
+            f"""
+            CREATE TABLE subscribers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT NOT NULL UNIQUE,
+                categories_json TEXT NOT NULL,
+                keywords_json TEXT NOT NULL DEFAULT '[]',
+                max_papers INTEGER NOT NULL DEFAULT 10,
+                unsubscribed_at TEXT
+            );
+            CREATE TABLE subscriber_seen_papers (
+                subscriber_id INTEGER NOT NULL{fk_clause},
+                arxiv_id TEXT NOT NULL,
+                seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (subscriber_id, arxiv_id)
+            );
+            CREATE TABLE subscriber_last_digest (
+                subscriber_id INTEGER PRIMARY KEY{fk_clause},
+                issue INTEGER NOT NULL,
+                sent_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                papers_json TEXT NOT NULL
+            );
+            CREATE TABLE digest_issues (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sent_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                subscriber_count INTEGER NOT NULL,
+                total_papers_sent INTEGER NOT NULL
+            );
+            """
+        )
+        purged_id = int(
+            c.execute(
+                "INSERT INTO subscribers (email, categories_json) VALUES (?, ?)",
+                ("purged@example.com", '["cs.DC"]'),
+            ).lastrowid
+        )
+        kept_id = int(
+            c.execute(
+                "INSERT INTO subscribers (email, categories_json) VALUES (?, ?)",
+                ("kept@example.com", '["cs.DC"]'),
+            ).lastrowid
+        )
+
+    FakeSMTP.sent = []
+    FakeSMTP.failing_recipients = set()
+    monkeypatch.setattr(email_sender.smtplib, "SMTP", FakeSMTP)
+    monkeypatch.setattr(main, "fetch_papers", lambda cats, max_results=0: list(PAPERS))
+
+    pings: list[tuple[str, bytes | None]] = []
+
+    def fake_urlopen(req, timeout=None):
+        pings.append((req.full_url, req.data))
+
+    monkeypatch.setattr(main, "HEALTHCHECK_URL", "https://hc.example/ping/abc")
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    real_send = main.send_digest_to
+
+    def send_then_purge(sub, picked, issue):
+        real_send(sub, picked, issue)
+        if sub.id == purged_id:
+            # Mirror subscriptions/db.py purge_subscriber() landing before record_delivery().
+            with sqlite3.connect(db_path) as c:
+                c.execute("DELETE FROM subscriber_seen_papers WHERE subscriber_id = ?", (sub.id,))
+                c.execute("DELETE FROM subscriber_last_digest WHERE subscriber_id = ?", (sub.id,))
+                c.execute("DELETE FROM subscribers WHERE id = ?", (sub.id,))
+
+    monkeypatch.setattr(main, "send_digest_to", send_then_purge)
+
+    main.run_digest()
+
+    assert [u for u, _ in pings] == [
+        "https://hc.example/ping/abc/start",
+        "https://hc.example/ping/abc",
+    ]
+    assert "/fail" not in pings[-1][0]
+    body = pings[-1][1].decode()
+    assert "failed=0" in body
+
+    with sqlite3.connect(db_path) as c:
+        orphan_last = c.execute(
+            "SELECT COUNT(*) FROM subscriber_last_digest WHERE subscriber_id = ?",
+            (purged_id,),
+        ).fetchone()[0]
+        orphan_seen = c.execute(
+            "SELECT COUNT(*) FROM subscriber_seen_papers WHERE subscriber_id = ?",
+            (purged_id,),
+        ).fetchone()[0]
+        kept_last = c.execute(
+            "SELECT COUNT(*) FROM subscriber_last_digest WHERE subscriber_id = ?",
+            (kept_id,),
+        ).fetchone()[0]
+        kept_seen = c.execute(
+            "SELECT COUNT(*) FROM subscriber_seen_papers WHERE subscriber_id = ?",
+            (kept_id,),
+        ).fetchone()[0]
+
+    assert orphan_last == 0
+    assert orphan_seen == 0
+    assert kept_last == 1
+    assert kept_seen == len(PAPERS)

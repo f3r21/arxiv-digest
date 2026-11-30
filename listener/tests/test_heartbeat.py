@@ -86,3 +86,22 @@ def test_no_heartbeat_when_url_is_unset(alive, pings, inbox, monkeypatch):
     main.run_cycle(inbox)
 
     assert pings == []
+
+
+def test_terminal_smtp_failure_marks_processed_deleted_and_skips_heartbeat(
+    alive, pings, inbox, smtp, add_subscriber
+):
+    import smtplib
+    import db as listener_db
+    from tests.conftest import make_paper
+
+    add_subscriber("ana@example.com", [make_paper("2411.00001", "One")])
+    inbox.add("m1", "ana@example.com", "1")
+    smtp.fail_with = smtplib.SMTPDataError(554, b"rejected")
+
+    main.run_cycle(inbox)
+
+    assert listener_db.is_processed("m1")
+    assert inbox.deleted == ["m1"]
+    assert pings == []
+    assert alive.exists()

@@ -72,3 +72,27 @@ def test_pending_confirmation_roundtrip():
 
 def test_pop_missing_pending_returns_none():
     assert db.pop_pending("nope") is None
+
+
+def test_find_by_email_and_get_by_id_populate_confirmed_at():
+    sub_id = db.insert_subscriber("conf@example.com", ["cs.DC"], [], 10)
+    by_email = db.find_by_email("conf@example.com")
+    by_id = db.get_subscriber_by_id(sub_id)
+
+    assert by_email is not None and by_id is not None
+    assert by_email.confirmed_at is not None and len(by_email.confirmed_at) >= 10
+    assert by_id.confirmed_at == by_email.confirmed_at
+
+
+def test_delete_pending_by_hash_preserves_other_rows_for_same_email():
+    db.store_pending("old-hash", "alice@example.com", {"categories": ["cs.DC"]})
+    db.store_pending("failed-hash", "alice@example.com", {"categories": ["cs.AI"]})
+
+    assert db.delete_pending_by_hash("failed-hash") is True
+    assert db.delete_pending_by_hash("failed-hash") is False
+
+    assert db.pop_pending("failed-hash") is None
+    kept = db.pop_pending("old-hash")
+    assert kept is not None
+    assert kept["email"] == "alice@example.com"
+    assert kept["payload"]["categories"] == ["cs.DC"]

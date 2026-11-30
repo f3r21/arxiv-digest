@@ -48,6 +48,5 @@ def apply_filters(
         if kw_hits or au_hits:
             reasons: list[str] = list(kw_hits)
             reasons.extend(f"autor:{a}" for a in au_hits)
-            p["match_reason"] = ", ".join(reasons)
-            matched.append(p)
+            matched.append({**p, "match_reason": ", ".join(reasons)})
     return matched

@@ -107,16 +107,17 @@ def _cap_reached(subscriber_id: int, now: datetime) -> str | None:
     return None
 
 
-def _process_message(msg: dict, backend: InboxBackend, now: datetime) -> None:
+def _process_message(msg: dict, backend: InboxBackend, now: datetime) -> bool:
+    """Process one message. Returns False when a terminal SMTP delivery error occurred."""
     msg_id = msg["id"]
     sender = (msg.get("sender") or "").strip().lower()
     sub = find_by_email(sender) if sender else None
     if not sub:
         logger.info("PROFILE: unknown sender, dropping msg %s", msg_id)
         _finish(msg_id, backend)
-        return
+        return True
     try:
-        _reply_to(sub, msg, backend, now)
+        return _reply_to(sub, msg, backend, now)
     except TRANSIENT_ERRORS:
         raise
     except Exception as exc:
@@ -125,9 +126,10 @@ def _process_message(msg: dict, backend: InboxBackend, now: datetime) -> None:
             msg_id, sub.id, type(exc).__name__, exc,
         )
         _finish_best_effort(msg_id, backend)
+        return True
 
 
-def _reply_to(sub: Subscriber, msg: dict, backend: InboxBackend, now: datetime) -> None:
+def _reply_to(sub: Subscriber, msg: dict, backend: InboxBackend, now: datetime) -> bool:
     msg_id = msg["id"]
     cap = _cap_reached(sub.id, now)
     if cap:
@@ -135,7 +137,7 @@ def _reply_to(sub: Subscriber, msg: dict, backend: InboxBackend, now: datetime) 
             "WARN: sub=%d hit the %s; no reply for msg %s", sub.id, cap, msg_id
         )
         _finish(msg_id, backend)
-        return
+        return True
     # Fetched only for known senders under their cap: each body costs a Mailsac API call.
     numbers = parse_reply(backend.fetch_body(msg_id))
     if not numbers:
@@ -143,7 +145,7 @@ def _reply_to(sub: Subscriber, msg: dict, backend: InboxBackend, now: datetime) 
             "PROFILE: sub=%d sent no valid numbers, dropping msg %s", sub.id, msg_id
         )
         _finish(msg_id, backend)
-        return
+        return True
     snapshot = get_last_digest_for(sub.id)
     if not snapshot:
         logger.warning(
@@ -151,7 +153,7 @@ def _reply_to(sub: Subscriber, msg: dict, backend: InboxBackend, now: datetime) 
             sub.id, numbers, msg_id,
         )
         _finish(msg_id, backend)
-        return
+        return True
     logger.info("PROFILE: sub=%d asked for numbers %s", sub.id, numbers)
     papers = _select_papers(numbers, snapshot)
     if not papers:
@@ -160,7 +162,7 @@ def _reply_to(sub: Subscriber, msg: dict, backend: InboxBackend, now: datetime) 
             sub.id, msg_id,
         )
         _finish(msg_id, backend)
-        return
+        return True
     try:
         send_reply(
             to_addr=sub.email,
@@ -176,7 +178,7 @@ def _reply_to(sub: Subscriber, msg: dict, backend: InboxBackend, now: datetime) 
             sub.id, msg_id, _describe_smtp_error(exc),
         )
         _finish(msg_id, backend)
-        return
+        return False
     try:
         record_reply_sent(msg_id, sub.id, now)
     except Exception as exc:
@@ -187,12 +189,13 @@ def _reply_to(sub: Subscriber, msg: dict, backend: InboxBackend, now: datetime) 
             sub.id, msg_id, exc,
         )
         _finish_best_effort(msg_id, backend)
-        return
+        return True
     logger.info(
         "RESULT: reply sent to sub=%d with %d papers %s",
         sub.id, len(papers), [p["number"] for p in papers],
     )
     backend.delete_message(msg_id)
+    return True
 
 
 def poll_once(backend: InboxBackend, now: datetime | None = None) -> int:
@@ -201,15 +204,19 @@ def poll_once(backend: InboxBackend, now: datetime | None = None) -> int:
     A listing error propagates. A transient error on one message (inbox API
     outage, locked DB) is logged and leaves it unprocessed for the next poll;
     any other error is logged and the message is marked processed and deleted.
+    Terminal SMTP delivery errors still mark the message processed/deleted so it
+    does not poison-loop, while incrementing the returned failure count so the
+    heartbeat is skipped.
     `now` (timezone-aware) dates the replies for the daily caps; defaults to the current time.
-    Returns the number of messages left for retry.
+    Returns the number of failures / messages left for retry.
     """
     failed = 0
     for msg in backend.list_messages():
         if is_processed(msg["id"]):
             continue
         try:
-            _process_message(msg, backend, now or datetime.now(timezone.utc))
+            if not _process_message(msg, backend, now or datetime.now(timezone.utc)):
+                failed += 1
         except TRANSIENT_ERRORS as exc:
             failed += 1
             logger.error(

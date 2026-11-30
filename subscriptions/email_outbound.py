@@ -3,10 +3,11 @@
 import logging
 import os
 import smtplib
+import ssl
 from email.message import EmailMessage
 from pathlib import Path
 
-from jinja2 import Environment, FileSystemLoader
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 import tokens
 
@@ -22,7 +23,13 @@ PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "http://localhost:8000").rst
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 
-_env = Environment(loader=FileSystemLoader(str(TEMPLATES_DIR)))
+_env = Environment(
+    loader=FileSystemLoader(str(TEMPLATES_DIR)),
+    autoescape=select_autoescape(
+        enabled_extensions=("html", "xml"),
+        default_for_string=True,
+    ),
+)
 
 
 def _send(to_addr: str, subject: str, text_body: str, html_body: str) -> None:
@@ -34,11 +41,11 @@ def _send(to_addr: str, subject: str, text_body: str, html_body: str) -> None:
     msg.add_alternative(html_body, subtype="html")
     with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=15) as s:
         if SMTP_USE_TLS:
-            s.starttls()
+            s.starttls(context=ssl.create_default_context())
         if SMTP_USER:
             s.login(SMTP_USER, SMTP_PASS)
         s.send_message(msg)
-    logger.info("RESULT: email enviado a %s subject=%s", to_addr, subject)
+    logger.info("RESULT: confirmation email sent")
 
 
 def send_confirmation(to_addr: str, token: str, categories: list[str]) -> None:

@@ -69,3 +69,21 @@ def test_multiple_keywords_or_logic():
         {"keywords": ["kubernetes", "reinforcement"], "authors": []},
     )
     assert {p["arxiv_id"] for p in out} == {"1", "3"}
+
+
+def test_apply_filters_does_not_mutate_input_papers():
+    shared = [
+        dict(PAPER_KUBE, authors=list(PAPER_KUBE["authors"])),
+        dict(PAPER_TRANS, authors=list(PAPER_TRANS["authors"])),
+        dict(PAPER_RL, authors=list(PAPER_RL["authors"])),
+    ]
+    snapshot = [dict(p) for p in shared]
+
+    matched_kw = apply_filters(shared, {"keywords": ["transformer"], "authors": []})
+    matched_author = apply_filters(shared, {"keywords": [], "authors": ["Carol"]})
+
+    assert len(matched_kw) == 1 and "match_reason" in matched_kw[0]
+    assert len(matched_author) == 1 and "match_reason" in matched_author[0]
+    for orig, before in zip(shared, snapshot):
+        assert "match_reason" not in orig
+        assert orig == before

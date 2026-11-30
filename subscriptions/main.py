@@ -84,8 +84,35 @@ app.state.limiter = limiter
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
+def _wants_html(request: Request) -> bool:
+    """True when the client prefers HTML over JSON (browsers vs API/test clients)."""
+    accept = request.headers.get("accept", "").lower()
+    html_pos = accept.find("text/html")
+    if html_pos == -1:
+        return False
+    json_pos = accept.find("application/json")
+    return json_pos == -1 or html_pos < json_pos
+
+
 @app.exception_handler(RateLimitExceeded)
-async def _rate_limit_handler(_request: Request, exc: RateLimitExceeded) -> JSONResponse:
+async def _rate_limit_handler(request: Request, exc: RateLimitExceeded) -> Response:
+    if _wants_html(request):
+        return templates.TemplateResponse(
+            "form.html",
+            _common_ctx(
+                request,
+                grouped_categories=cats.grouped(),
+                email_value="",
+                selected_codes=set(),
+                keywords_str="",
+                max_papers=4,
+                form_error=(
+                    "Too many attempts from this address. Wait a bit and try again "
+                    "— confirmation links already sent remain valid for 48 hours."
+                ),
+            ),
+            status_code=429,
+        )
     return JSONResponse(
         status_code=429,
         content={"error": "rate_limit_exceeded", "detail": str(exc.detail)},
@@ -132,8 +159,8 @@ def seed_from_env() -> None:
         source="seed",
     )
     logger.info(
-        "INIT: seed subscriber %s id=%d categories=%s",
-        email, sub_id, seed_cats,
+        "INIT: seed subscriber id=%d categories=%s",
+        sub_id, seed_cats,
     )
 
 
@@ -169,6 +196,7 @@ def robots_txt() -> str:
         "User-agent: *\n"
         "Allow: /\n"
         "Disallow: /confirm\n"
+        "Disallow: /subscribe/sent\n"
         "Disallow: /manage\n"
         "Disallow: /unsubscribe\n"
         "Disallow: /not-me\n"
@@ -221,9 +249,18 @@ def form_page(request: Request) -> HTMLResponse:
         _common_ctx(
             request,
             grouped_categories=cats.grouped(),
+            email_value="",
             selected_codes=set(),  # ninguna pre-seleccionada en la landing
+            keywords_str="",
+            max_papers=4,
+            form_error=None,
         ),
     )
+
+
+@app.get("/subscribe/sent", response_class=HTMLResponse)
+def subscribe_sent_page(request: Request) -> HTMLResponse:
+    return templates.TemplateResponse("subscribe_sent.html", _common_ctx(request))
 
 
 # === Preview pipeline ===
@@ -299,18 +336,58 @@ def _parse_keywords(raw: str) -> list[str]:
     return [k.strip() for k in raw.split(",") if k.strip()][:MAX_KEYWORDS]
 
 
-def _validate_email_or_400(raw_email: str) -> str:
+def _validate_email_address(raw_email: str) -> tuple[str | None, tuple[str, str, str] | None]:
+    """Validate and normalize email; returns (email_norm, None) or (None, (code, detail, html_msg))."""
     try:
         info = validate_email(
             raw_email, check_deliverability=False, test_environment=True
         )
     except EmailNotValidError as exc:
-        raise HTTPException(status_code=400, detail=f"email invalido: {exc}")
+        return None, (
+            "invalid_email",
+            f"email invalido: {exc}",
+            "That doesn't look like a valid email address. Check for typos and try again.",
+        )
     normalized = info.normalized.lower()
     domain = normalized.rsplit("@", 1)[-1]
     if domain in DISPOSABLE_BLOCKLIST:
-        raise HTTPException(status_code=400, detail="dominio no permitido")
-    return normalized
+        return None, (
+            "disposable_domain",
+            "dominio no permitido",
+            "Disposable email domains aren't supported. Please use a permanent email address.",
+        )
+    return normalized, None
+
+
+def _subscribe_error_response(
+    request: Request,
+    *,
+    error_code: str,
+    detail: str,
+    form_error: str,
+    email: str,
+    valid_cats: list[str],
+    keywords: str,
+    max_papers: int,
+) -> Response:
+    if _wants_html(request):
+        return templates.TemplateResponse(
+            "form.html",
+            _common_ctx(
+                request,
+                grouped_categories=cats.grouped(),
+                email_value=email,
+                selected_codes=set(valid_cats),
+                keywords_str=keywords,
+                max_papers=max_papers,
+                form_error=form_error,
+            ),
+            status_code=400,
+        )
+    return JSONResponse(
+        status_code=400,
+        content={"error": error_code, "detail": detail},
+    )
 
 
 def _send_confirmation_email(
@@ -319,16 +396,28 @@ def _send_confirmation_email(
     """Background half of /subscribe: store the pending row and send the email.
 
     Runs after the response has gone out, so SMTP latency or failure never
-    shows in the response. On failure the budget slot is given back so the
-    visitor can retry.
+    shows in the response. On failure the pending row is deleted and the
+    budget slot is given back so the visitor can retry.
     """
+    token_hash: str | None = None
     try:
         token = tokens.make_confirm_token(email_norm)
-        db.store_pending(tokens.hash_token(token), email_norm, payload)
+        h = tokens.hash_token(token)
+        db.store_pending(h, email_norm, payload)
+        token_hash = h
         email_outbound.send_confirmation(email_norm, token, categories)
     except Exception as exc:
-        db.release_confirmation_send(send_id)
-        logger.error("ERROR: confirmation email send failed: %s", exc)
+        if token_hash is not None:
+            try:
+                db.delete_pending_by_hash(token_hash)
+            except Exception as cleanup_exc:
+                logger.warning("WARN: pending confirmation cleanup failed: %s", cleanup_exc)
+        try:
+            db.release_confirmation_send(send_id)
+        except Exception as release_exc:
+            logger.warning("WARN: confirmation send release failed: %s", release_exc)
+        reason = str(exc).replace(email_norm, "<redacted>")
+        logger.error("ERROR: confirmation email send failed: %s", reason)
 
 
 def _subscribe_rate_limits() -> str:
@@ -345,17 +434,44 @@ async def subscribe(
     categories: Annotated[list[str], Form()] = [],
     keywords: Annotated[str, Form()] = "",
     max_papers: Annotated[int, Form()] = 15,
-) -> JSONResponse:
-    email_norm = _validate_email_or_400(email)
-
+) -> Response:
     valid_cats = cats.validate_codes(categories)
+    email_norm, email_err = _validate_email_address(email)
+    if email_err is not None:
+        error_code, detail, form_error = email_err
+        return _subscribe_error_response(
+            request,
+            error_code=error_code,
+            detail=detail,
+            form_error=form_error,
+            email=email,
+            valid_cats=valid_cats,
+            keywords=keywords,
+            max_papers=max_papers,
+        )
+
     if not valid_cats:
-        raise HTTPException(
-            status_code=400,
+        return _subscribe_error_response(
+            request,
+            error_code="no_categories",
             detail="elige al menos una categoria valida",
+            form_error="Pick at least one arXiv category so we know what to send you.",
+            email=email,
+            valid_cats=valid_cats,
+            keywords=keywords,
+            max_papers=max_papers,
         )
     if len(valid_cats) > 20:
-        raise HTTPException(status_code=400, detail="maximo 20 categorias")
+        return _subscribe_error_response(
+            request,
+            error_code="too_many_categories",
+            detail="maximo 20 categorias",
+            form_error=f"Choose up to 20 categories (you have {len(valid_cats)} selected).",
+            email=email,
+            valid_cats=valid_cats,
+            keywords=keywords,
+            max_papers=max_papers,
+        )
     kws = _parse_keywords(keywords)
     max_p = max(1, min(int(max_papers), 30))
 
@@ -379,6 +495,9 @@ async def subscribe(
     else:
         # The log omits the address on purpose.
         logger.warning("WARN: confirmation email skipped; reason=%s", decision.reason)
+
+    if _wants_html(request):
+        return RedirectResponse("/subscribe/sent", status_code=303)
 
     return JSONResponse(
         {"status": "pending_confirmation", "email": email_norm},
@@ -410,7 +529,7 @@ def confirm(request: Request, token: Annotated[str, Query()]) -> HTMLResponse:
         max_papers=int(payload.get("max_papers") or 15),
         source="web",
     )
-    logger.info("RESULT: confirm OK %s id=%d", email, sub_id)
+    logger.info("RESULT: confirm OK id=%d", sub_id)
     manage_url = f"{PUBLIC_BASE_URL}/manage?token={tokens.make_manage_token(sub_id)}"
     subscriber = db.get_subscriber_by_id(sub_id)
     return templates.TemplateResponse(
@@ -535,6 +654,8 @@ def manage_get(
             subscriber=sub,
             selected_codes=set(sub.categories),
             keywords_str=", ".join(sub.keywords),
+            max_papers_value=sub.max_papers,
+            form_error=None,
             grouped_categories=cats.grouped(),
             token=token,
             unsubscribe_url=f"{PUBLIC_BASE_URL}/unsubscribe?token={unsub_token}",
@@ -558,16 +679,39 @@ async def manage_post(
             _common_ctx(request),
             status_code=400,
         )
-    valid_cats = cats.validate_codes(categories)
-    if not valid_cats:
-        raise HTTPException(
+    sub = db.get_subscriber_by_id(sub_id)
+    if sub is None:
+        return templates.TemplateResponse(
+            "confirm_expired.html",
+            _common_ctx(request),
             status_code=400,
-            detail="elige al menos una categoria valida",
         )
-    if len(valid_cats) > 20:
-        raise HTTPException(status_code=400, detail="maximo 20 categorias")
-    kws = _parse_keywords(keywords)
+    valid_cats = cats.validate_codes(categories)
     max_p = max(1, min(int(max_papers), 30))
+    if not valid_cats or len(valid_cats) > 20:
+        form_error = (
+            "Keep at least one arXiv category selected — or use the unsubscribe link below to cancel."
+            if not valid_cats
+            else f"Choose up to 20 categories (you have {len(valid_cats)} selected)."
+        )
+        unsub_token = tokens.make_unsubscribe_token(sub_id)
+        return templates.TemplateResponse(
+            "manage.html",
+            _common_ctx(
+                request,
+                subscriber=sub,
+                selected_codes=set(valid_cats),
+                keywords_str=keywords,
+                max_papers_value=max_p,
+                form_error=form_error,
+                grouped_categories=cats.grouped(),
+                token=token,
+                unsubscribe_url=f"{PUBLIC_BASE_URL}/unsubscribe?token={unsub_token}",
+                saved=False,
+            ),
+            status_code=400,
+        )
+    kws = _parse_keywords(keywords)
     updated = db.update_subscription_for(sub_id, valid_cats, kws, max_p)
     if not updated:
         return templates.TemplateResponse(

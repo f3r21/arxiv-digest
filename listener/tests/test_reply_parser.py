@@ -1,5 +1,7 @@
 """Parseo de numeros en replies."""
 
+import pytest
+
 from reply_parser import parse_reply
 
 
@@ -45,3 +47,32 @@ def test_ignores_three_digit_numbers():
 
 def test_zero_excluded():
     assert parse_reply("0 1 2") == [1, 2]
+
+
+@pytest.mark.parametrize("body, expected", [
+    ("El 1 y el 3", [1, 3]),
+    ("De hoy quiero el 2", [2]),
+    ("Para mí el 4", [4]),
+    ("On 1 and 2", [1, 2]),
+])
+def test_natural_spanish_and_english_replies_preserve_numbers(body, expected):
+    assert parse_reply(body) == expected
+
+
+@pytest.mark.parametrize("quoted_header", [
+    "De: foo@bar.com",
+    "Para: x@y.com",
+    "On Mon, Jan 1, 2026, Alice <a@b.com> wrote:",
+    "El lun, 10 nov 2026 a las 9:00, Alice escribió:",
+])
+def test_real_quoted_headers_are_still_stripped(quoted_header):
+    # Header line (including dates/times like "Jan 1" or "10 nov ... 9:00") + quoted lines -> []
+    assert parse_reply(f"{quoted_header}\n> 1 Paper viejo\n> 2 Otro paper") == []
+    # Reply followed by blank line + header + unprefixed quoted body -> only reply numbers
+    assert parse_reply(f"quiero el 3\n\n{quoted_header}\n1 Paper viejo\n2 Otro paper") == [3]
+
+
+def test_header_breaks_unprefixed_same_paragraph_quote():
+    assert parse_reply("Para: x@y.com\n1 Paper viejo\n2 Otro paper") == []
+    assert parse_reply("On Mon, Jan 1, 2026, Alice <a@b.com> wrote:\n1 Paper viejo\n2 Otro") == []
+    assert parse_reply("1 y 3\nOn Mon, Jan 1, 2026, Alice <a@b.com> wrote:\n5") == [1, 3]

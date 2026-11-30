@@ -26,8 +26,9 @@ def test_smtp_failure_is_terminal_for_the_message(
     smtp.fail_with = error
 
     with caplog.at_level(logging.ERROR, logger="listener"):
-        main.poll_once(inbox)
+        failed = main.poll_once(inbox)
 
+    assert failed == 1
     assert db.is_processed("m1")
     assert inbox.deleted == ["m1"]
     errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]

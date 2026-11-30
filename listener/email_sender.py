@@ -3,6 +3,7 @@
 import os
 import re
 import smtplib
+import ssl
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
@@ -88,7 +89,7 @@ def send_reply(
     msg.add_alternative(html_body, subtype="html")
     with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as s:
         if SMTP_USE_TLS:
-            s.starttls()
+            s.starttls(context=ssl.create_default_context())
         if SMTP_USER:
             s.login(SMTP_USER, SMTP_PASS)
         s.send_message(msg)

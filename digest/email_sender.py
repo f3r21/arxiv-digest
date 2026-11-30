@@ -3,14 +3,15 @@
 import logging
 import os
 import smtplib
+import ssl
 import textwrap
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
 
-from jinja2 import Environment, FileSystemLoader
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from manage_tokens import build_manage_url
 from unsubscribe_tokens import build_unsubscribe_url
@@ -29,7 +30,13 @@ PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "http://localhost:8000").rst
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 
 # Singleton Jinja env: NO recrear por send (perf con N suscriptores)
-_env = Environment(loader=FileSystemLoader(str(TEMPLATES_DIR)))
+_env = Environment(
+    loader=FileSystemLoader(str(TEMPLATES_DIR)),
+    autoescape=select_autoescape(
+        enabled_extensions=("html", "xml"),
+        default_for_string=True,
+    ),
+)
 
 
 def _wrap_abstract(abstract: str, width: int = 68) -> str:
@@ -67,6 +74,7 @@ def send_digest_to(
     """Renderiza y envia el digest a un solo suscriptor."""
     unsubscribe_url = build_unsubscribe_url(subscriber.id)
     manage_url = build_manage_url(subscriber.id)
+    utc_date_iso = datetime.now(timezone.utc).date().isoformat()
     context = {
         "date": date.today().strftime("%A, %d %b %Y"),  # weekday + date editorial
         "date_iso": date.today().isoformat(),  # for read time / archive links
@@ -78,7 +86,7 @@ def send_digest_to(
         "subscriber_email": subscriber.email,
         "unsubscribe_url": unsubscribe_url,
         "manage_url": manage_url,
-        "view_in_browser_url": f"{PUBLIC_BASE_URL}/archive/{subscriber.categories[0]}/{date.today().isoformat()}" if subscriber.categories else f"{PUBLIC_BASE_URL}/preview",
+        "view_in_browser_url": f"{PUBLIC_BASE_URL}/archive/{subscriber.categories[0]}/{utc_date_iso}" if subscriber.categories else f"{PUBLIC_BASE_URL}/preview",
         "read_time_min": max(1, len(papers) * 3),  # ~3 min per paper estimate
     }
     text_body = _env.get_template("digest.txt").render(**context)
@@ -101,7 +109,7 @@ def send_digest_to(
     msg.add_alternative(html_body, subtype="html")
     with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as s:
         if SMTP_USE_TLS:
-            s.starttls()
+            s.starttls(context=ssl.create_default_context())
         if SMTP_USER:
             s.login(SMTP_USER, SMTP_PASS)
         s.send_message(msg)

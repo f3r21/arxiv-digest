@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 logger = logging.getLogger("translator")
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s INIT: %(message)s",
+    format="%(asctime)s %(name)s %(message)s",
 )
 
 MYMEMORY_URL = "https://api.mymemory.translated.net/get"

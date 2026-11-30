@@ -23,6 +23,7 @@ class Subscriber:
     categories: list[str]
     keywords: list[str]
     max_papers: int
+    confirmed_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -138,12 +139,14 @@ def _drop_legacy_pending_ip_column(c: sqlite3.Connection) -> None:
 
 
 def _row_to_subscriber(row: sqlite3.Row) -> Subscriber:
+    confirmed_at = row["confirmed_at"] if "confirmed_at" in row.keys() else None
     return Subscriber(
         id=int(row["id"]),
         email=str(row["email"]),
         categories=list(json.loads(row["categories_json"])),
         keywords=list(json.loads(row["keywords_json"])),
         max_papers=int(row["max_papers"]),
+        confirmed_at=str(confirmed_at) if confirmed_at is not None else None,
     )
 
 
@@ -357,6 +360,16 @@ def delete_pending_for_email(email: str) -> int:
             (email.strip().lower(),),
         )
         return cur.rowcount
+
+
+def delete_pending_by_hash(token_hash: str) -> bool:
+    """Delete a single pending confirmation by token hash; returns True if deleted."""
+    with _conn() as c:
+        cur = c.execute(
+            "DELETE FROM pending_confirmations WHERE token_hash = ?",
+            (token_hash,),
+        )
+        return cur.rowcount > 0
 
 
 def pop_pending(token_hash: str) -> dict | None:
