@@ -67,7 +67,13 @@ def test_reply_html_escapes_paper_title_while_text_keeps_raw(monkeypatch):
     email_sender.send_reply(
         to_addr="ana@example.com",
         original_subject="The Daily Abstract No. 7 - cs.LG",
-        papers=[{"number": 1, "title": "Paper <script>alert(1)</script> x < y", "arxiv_id": "2611.00001"}],
+        papers=[
+            {
+                "number": 1,
+                "title": "Paper <script>alert(1)</script> x < y",
+                "arxiv_id": "2611.00001",
+            }
+        ],
     )
 
     msg = sent[0]

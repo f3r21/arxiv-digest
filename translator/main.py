@@ -38,8 +38,8 @@ app = FastAPI(title="arxiv-digest translator")
 
 
 def _cache_key(text: str, source: str, target: str) -> str:
-    raw = f"{source}|{target}|{text}".encode("utf-8")
-    return hashlib.sha1(raw).hexdigest()
+    raw = f"{source}|{target}|{text}".encode()
+    return hashlib.sha1(raw).hexdigest()  # noqa: S324  # non-cryptographic cache key
 
 
 def _split_for_translation(text: str, max_chars: int = MAX_CHUNK_CHARS) -> list[str]:

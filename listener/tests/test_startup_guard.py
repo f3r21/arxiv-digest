@@ -2,11 +2,11 @@
 
 import logging
 
+import main
 import pytest
 import requests
-
-import main
 from inbox.mailsac import InboxGuardError, MailsacBackend
+
 from tests.test_inbox_backends import BASE, INBOX, FakeHTTP, FakeResponse
 
 ADDRESS_URL = f"{BASE}/addresses/{INBOX}"

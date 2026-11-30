@@ -89,7 +89,7 @@ def fetch_papers(
         raw_id = entry.id.rsplit("/", 1)[-1]  # ej "2405.10234v1"
         arxiv_id = raw_id.split("v")[0]
         pdf_url = next(
-            (l.href for l in entry.links if l.get("type") == "application/pdf"),
+            (link.href for link in entry.links if link.get("type") == "application/pdf"),
             f"http://arxiv.org/pdf/{arxiv_id}.pdf",
         )
         papers.append({

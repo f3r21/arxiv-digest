@@ -4,6 +4,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 # Aseguramos que el secret existe antes que se importe `tokens`
 os.environ.setdefault(
     "SUBSCRIPTIONS_SECRET",
@@ -21,8 +23,6 @@ os.environ.setdefault("REQUIRE_FORM_TOKEN", "0")
 # Permitir imports de los modulos del servicio
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-
-import pytest
 
 
 @pytest.fixture(autouse=True)

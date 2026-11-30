@@ -8,10 +8,9 @@ el servicio subscriptions, que es quien expone /archive/* y /sitemap.xml.
 import json
 import logging
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import date
 from pathlib import Path
-from typing import Iterator
 
 logger = logging.getLogger("subscriptions")
 

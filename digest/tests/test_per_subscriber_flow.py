@@ -1,10 +1,8 @@
 """Logica de seleccion de papers per-suscriptor (main._papers_for_subscriber)."""
 
-import pytest
-
 import main
+import pytest
 from subscriber_repo import Subscriber
-
 
 PAPERS = [
     {

@@ -2,13 +2,11 @@
 
 import re
 
-import pytest
-from fastapi.testclient import TestClient
-
 import db
 import main
+import pytest
 import tokens
-
+from fastapi.testclient import TestClient
 
 TWENTY_ONE_CATS = [
     "cs.AI", "cs.DC", "cs.LG", "cs.CL", "cs.CR", "cs.CV",

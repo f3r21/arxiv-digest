@@ -32,7 +32,7 @@ class MailsacBackend:
     api_key: str
 
     @classmethod
-    def from_env(cls) -> "MailsacBackend":
+    def from_env(cls) -> MailsacBackend:
         base_url = os.environ.get(
             "MAILSAC_API_BASE", "https://mailsac.com/api"
         ).rstrip("/")

@@ -23,9 +23,9 @@ def load() -> list[dict[str, str]]:
     return _catalog
 
 
-def grouped() -> "OrderedDict[str, list[dict[str, str]]]":
+def grouped() -> OrderedDict[str, list[dict[str, str]]]:
     """Devuelve dict ordenado: group -> [entries] (orden de aparicion)."""
-    out: "OrderedDict[str, list[dict[str, str]]]" = OrderedDict()
+    out: OrderedDict[str, list[dict[str, str]]] = OrderedDict()
     for e in load():
         out.setdefault(e["group"], []).append(e)
     return out

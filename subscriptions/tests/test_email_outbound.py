@@ -1,4 +1,4 @@
-"""Tests for email_outbound and _send_confirmation_email: autoescape, TLS, PII logs, surgical cleanup."""
+"""Tests for email_outbound and _send_confirmation_email: autoescape, TLS, PII logs, cleanup."""
 
 import logging
 import smtplib

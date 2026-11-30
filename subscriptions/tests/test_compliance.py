@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE_DIRS = [
     REPO_ROOT / "digest" / "templates",
@@ -31,7 +30,8 @@ def test_templates_have_no_stale_references():
             if path.name != "_base.html":
                 assert "{{ today_label }}" not in text, f"stale {{{{ today_label }}}} in {path}"
 
-    base_text = (REPO_ROOT / "subscriptions" / "templates" / "_base.html").read_text(encoding="utf-8")
+    base_path = REPO_ROOT / "subscriptions" / "templates" / "_base.html"
+    base_text = base_path.read_text(encoding="utf-8")
     assert "Vol. I · {{ today_label }}" in base_text
 
 
@@ -47,4 +47,7 @@ def test_arxiv_interoperability_and_non_affiliation_notice_present():
     for path in required_templates:
         normalized = " ".join(path.read_text(encoding="utf-8").split())
         assert "Thank you to arXiv for use of its open access interoperability." in normalized, path
-        assert "not affiliated with, endorsed by, or sponsored by arXiv or Cornell University." in normalized, path
+        assert (
+            "not affiliated with, endorsed by, or sponsored by arXiv or Cornell University."
+            in normalized
+        ), path

@@ -1,7 +1,6 @@
 """Parseo de numeros en replies."""
 
 import pytest
-
 from reply_parser import parse_reply
 
 

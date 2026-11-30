@@ -11,12 +11,12 @@ import smtplib
 import sqlite3
 import sys
 import time
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import requests
-
 from db import (
     count_replies_sent,
     init_db,
@@ -37,7 +37,7 @@ LOG_FORMAT = "%(asctime)s %(name)s %(message)s"
 logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
 
 POLL_INTERVAL_S = int(os.environ.get("POLL_INTERVAL_S", "30"))
-ALIVE_FILE = Path("/tmp/alive")
+ALIVE_FILE = Path("/tmp/alive")  # noqa: S108  # Docker healthcheck sentinel inside container
 # Daily reply caps, reset at 00:00 UTC. Resend's free plan allows 100 emails/day
 # shared with the digest (one per subscriber) and confirmation emails, so the
 # global cap keeps replies from eating the digest's share.
@@ -215,7 +215,7 @@ def poll_once(backend: InboxBackend, now: datetime | None = None) -> int:
         if is_processed(msg["id"]):
             continue
         try:
-            if not _process_message(msg, backend, now or datetime.now(timezone.utc)):
+            if not _process_message(msg, backend, now or datetime.now(UTC)):
                 failed += 1
         except TRANSIENT_ERRORS as exc:
             failed += 1

@@ -1,6 +1,5 @@
 """Operaciones del repo de suscriptores."""
 
-import pytest
 
 import db
 

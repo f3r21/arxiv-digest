@@ -2,11 +2,11 @@
 
 import json
 import sqlite3
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Iterator
 
 DATA_DIR = Path("/app/data")
 DB_PATH = DATA_DIR / "subscribers.db"
@@ -272,7 +272,7 @@ def purge_orphan_digest_rows() -> int:
     with _conn() as c:
         for table in ("subscriber_seen_papers", "subscriber_last_digest"):
             deleted += c.execute(
-                f"DELETE FROM {table} "
+                f"DELETE FROM {table} "  # noqa: S608  # table from fixed allowlist
                 "WHERE subscriber_id NOT IN (SELECT id FROM subscribers)"
             ).rowcount
     return deleted
@@ -333,7 +333,7 @@ def store_pending(token_hash: str, email: str, payload: dict) -> None:
 
 def _sql_utc(moment: datetime) -> str:
     """UTC timestamp in SQLite's CURRENT_TIMESTAMP format."""
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    return moment.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def prune_expired_pending(ttl_hours: int, now: datetime | None = None) -> int:
@@ -342,7 +342,7 @@ def prune_expired_pending(ttl_hours: int, now: datetime | None = None) -> int:
     Their tokens no longer verify, so the rows only retain an email.
     Returns the number of rows deleted.
     """
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     cutoff = _sql_utc(now - timedelta(hours=ttl_hours))
     with _conn() as c:
         cur = c.execute(
@@ -398,7 +398,7 @@ def reserve_confirmation_send(
     The check and the insert run in one write transaction so concurrent
     requests cannot both take the last slot.
     """
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
         # Retention: rows past the widest window (7 days) are not needed.
@@ -424,7 +424,7 @@ def reserve_confirmation_send(
             return SendDecision(allowed=False, reason="recipient_24h")
         if last_7d >= RECIPIENT_MAX_PER_7D:
             return SendDecision(allowed=False, reason="recipient_7d")
-        utc_midnight = now.astimezone(timezone.utc).replace(
+        utc_midnight = now.astimezone(UTC).replace(
             hour=0, minute=0, second=0, microsecond=0
         )
         sent_today = c.execute(

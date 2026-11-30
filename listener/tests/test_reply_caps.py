@@ -1,16 +1,16 @@
 """Daily reply caps (per subscriber and global), reset at 00:00 UTC."""
 
 import logging
-from datetime import datetime, timedelta, timezone
-
-import pytest
+from datetime import UTC, datetime, timedelta, timezone
 
 import db
 import main
+import pytest
+
 from tests.conftest import make_paper
 
 PAPERS = [make_paper("2411.00001", "One"), make_paper("2411.00002", "Two")]
-NOON_UTC = datetime(2026, 11, 17, 12, 0, tzinfo=timezone.utc)
+NOON_UTC = datetime(2026, 11, 17, 12, 0, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -61,9 +61,9 @@ def test_caps_count_across_polls_within_the_same_utc_day(
     caps(per_sub=1)
     add_subscriber("ana@example.com", PAPERS)
     inbox.add("m1", "ana@example.com", "1")
-    main.poll_once(inbox, now=datetime(2026, 11, 17, 0, 0, tzinfo=timezone.utc))
+    main.poll_once(inbox, now=datetime(2026, 11, 17, 0, 0, tzinfo=UTC))
     inbox.add("m2", "ana@example.com", "2")
-    main.poll_once(inbox, now=datetime(2026, 11, 17, 23, 59, tzinfo=timezone.utc))
+    main.poll_once(inbox, now=datetime(2026, 11, 17, 23, 59, tzinfo=UTC))
 
     assert len(smtp.outbox) == 1
 
@@ -72,7 +72,7 @@ def test_caps_reset_at_midnight_utc_not_local_time(inbox, smtp, add_subscriber, 
     caps(per_sub=1)
     add_subscriber("ana@example.com", PAPERS)
     inbox.add("m1", "ana@example.com", "1")
-    main.poll_once(inbox, now=datetime(2026, 11, 17, 23, 30, tzinfo=timezone.utc))
+    main.poll_once(inbox, now=datetime(2026, 11, 17, 23, 30, tzinfo=UTC))
     # 20:00 in Lima (UTC-5) on the 17th is already 01:00 UTC on the 18th.
     lima = timezone(timedelta(hours=-5))
     inbox.add("m2", "ana@example.com", "2")

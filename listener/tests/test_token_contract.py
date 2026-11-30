@@ -3,10 +3,9 @@
 import importlib
 
 import pytest
+import tokens
 from itsdangerous import URLSafeTimedSerializer
 from itsdangerous.timed import TimestampSigner
-
-import tokens
 
 GOLDEN_SECRET = "contract-test-secret-0123456789abcdef"
 GOLDEN_SUB_ID = 42

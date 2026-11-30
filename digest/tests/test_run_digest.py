@@ -8,18 +8,17 @@ an empty TRANSLATOR_URL). The SQLite DB is a real temp file.
 import json
 import sqlite3
 import urllib.request
-from datetime import datetime, timedelta, timezone
-
-import pytest
+from datetime import UTC, datetime, timedelta, timezone
 
 import email_sender
 import main
+import pytest
 import subscriber_repo
 
 
 def arxiv_timestamp(days_ago: float) -> str:
     """`published` in the format the arXiv Atom feed uses."""
-    t = datetime.now(timezone.utc) - timedelta(days=days_ago)
+    t = datetime.now(UTC) - timedelta(days=days_ago)
     return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 

@@ -2,10 +2,10 @@
 
 import logging
 
+import main
 import pytest
 import requests
 
-import main
 from tests.conftest import FakeInbox
 
 HC_URL = "https://hc-ping.test/uuid"
@@ -92,7 +92,9 @@ def test_terminal_smtp_failure_marks_processed_deleted_and_skips_heartbeat(
     alive, pings, inbox, smtp, add_subscriber
 ):
     import smtplib
+
     import db as listener_db
+
     from tests.conftest import make_paper
 
     add_subscriber("ana@example.com", [make_paper("2411.00001", "One")])

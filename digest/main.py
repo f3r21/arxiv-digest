@@ -10,11 +10,10 @@ import logging
 import os
 import time
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import schedule
-
 from arxiv_client import fetch_papers
 from email_sender import SubscriberView, send_digest_to
 from filter_engine import apply_filters
@@ -39,7 +38,7 @@ logging.basicConfig(
 
 DIGEST_HOUR = os.environ.get("DIGEST_HOUR", "07:00")
 ARXIV_MAX_RESULTS = int(os.environ.get("ARXIV_MAX_RESULTS", "200"))
-ALIVE_FILE = Path("/tmp/alive")
+ALIVE_FILE = Path("/tmp/alive")  # noqa: S108  # Docker healthcheck sentinel inside container
 PUBLIC_PREVIEW_PATH = Path("/app/data/public_digest_preview.json")
 ARCHIVE_DIR = Path("/app/data/archive")
 SEED_SUBSCRIBER_ID = 1  # convencion: el seed siempre es id=1 (creado por subscriptions startup)
@@ -62,10 +61,9 @@ def _ping_healthcheck(status: str = "ok", body: str | None = None) -> None:
     suffix = "" if status == "ok" else f"/{status}"
     data = body.encode("utf-8") if body is not None else None
     try:
-        urllib.request.urlopen(
-            urllib.request.Request(HEALTHCHECK_URL + suffix, data=data),
-            timeout=10,
-        )
+        # HEALTHCHECK_URL is operator-configured (healthchecks.io https endpoint).
+        req = urllib.request.Request(HEALTHCHECK_URL + suffix, data=data)  # noqa: S310
+        urllib.request.urlopen(req, timeout=10)  # noqa: S310
     except Exception as exc:
         logger.warning("WARN: healthcheck ping (%s) failed: %s", status, exc)
 
@@ -93,8 +91,8 @@ def _write_archive(papers: list[dict], issue: int) -> None:
         by_cat[primary].append(p)
     if not by_cat:
         return
-    date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    generated_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    date_str = datetime.now(UTC).strftime("%Y-%m-%d")
+    generated_at = datetime.now(UTC).isoformat(timespec="seconds")
     total_written = 0
     for cat, papers_in_cat in by_cat.items():
         cat_dir = ARCHIVE_DIR / cat
@@ -148,7 +146,7 @@ def _write_public_preview(issue: int, papers: list[dict]) -> None:
             json.dumps(
                 {
                     "issue": issue,
-                    "sent_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    "sent_at": datetime.now(UTC).isoformat(timespec="seconds"),
                     "is_mock": False,
                     "papers": [
                         {
@@ -182,7 +180,7 @@ def _within_seen_retention(papers: list[dict]) -> list[dict]:
     SEEN_RETENTION_DAYS, so without this cut they would be sent again.
     Papers with an unparseable `published` are kept.
     """
-    cutoff = datetime.now(timezone.utc) - timedelta(days=SEEN_RETENTION_DAYS)
+    cutoff = datetime.now(UTC) - timedelta(days=SEEN_RETENTION_DAYS)
     kept = []
     for p in papers:
         try:
@@ -193,7 +191,7 @@ def _within_seen_retention(papers: list[dict]) -> list[dict]:
             kept.append(p)
             continue
         if published.tzinfo is None:
-            published = published.replace(tzinfo=timezone.utc)
+            published = published.replace(tzinfo=UTC)
         if published >= cutoff:
             kept.append(p)
     return kept

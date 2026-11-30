@@ -13,7 +13,6 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-
 W, H = 1200, 630
 
 # Charcoal Ember palette

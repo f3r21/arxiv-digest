@@ -3,12 +3,11 @@
 import logging
 import re
 
-import pytest
-from fastapi.testclient import TestClient
-
 import db
 import main
+import pytest
 import tokens
+from fastapi.testclient import TestClient
 
 
 @pytest.fixture

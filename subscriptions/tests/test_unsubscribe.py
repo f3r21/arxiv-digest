@@ -4,12 +4,11 @@ that purges every row about the subscriber."""
 import re
 import sqlite3
 
-import pytest
-from fastapi.testclient import TestClient
-
 import db
 import main
+import pytest
 import tokens
+from fastapi.testclient import TestClient
 
 # Tables that hold rows about one subscriber. digest writes the two
 # subscriber_* tables; subscriptions writes the rest.

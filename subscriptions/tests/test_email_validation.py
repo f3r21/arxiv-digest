@@ -1,11 +1,9 @@
 """Unit tests for email MX deliverability, disposable domains, and test-env flags."""
 
 import logging
-from types import SimpleNamespace
 
 import dns.exception
 import dns.resolver
-
 import main
 
 

@@ -4,14 +4,13 @@ import hashlib
 import hmac
 import os
 import sqlite3
-from datetime import datetime, timedelta, timezone
-
-import pytest
-from fastapi.testclient import TestClient
+from datetime import UTC, datetime, timedelta, timezone
 
 import db
 import main
+import pytest
 import tokens
+from fastapi.testclient import TestClient
 
 FORM = {"categories": ["cs.DC"], "max_papers": 10}
 
@@ -40,7 +39,7 @@ def _all_stored_text(db_path) -> list[str]:
         ]
         values: list[str] = []
         for t in tables:
-            for row in conn.execute(f"SELECT * FROM {t}"):
+            for row in conn.execute(f"SELECT * FROM {t}"):  # noqa: S608  # test-only table scan
                 values.extend(str(v) for v in row if isinstance(v, str))
         return values
     finally:
@@ -142,7 +141,7 @@ def test_startup_prunes_expired_pending_confirmations(monkeypatch):
 
 # === Confirmation-email budget ===
 
-T0 = datetime(2026, 11, 10, 12, 0, tzinfo=timezone.utc)
+T0 = datetime(2026, 11, 10, 12, 0, tzinfo=UTC)
 ALICE = "a" * 64  # stands in for HMAC(secret, "alice@example.com")
 
 
@@ -174,7 +173,7 @@ def test_recipient_caps_are_per_recipient():
 
 
 def test_global_daily_cap_resets_at_midnight_utc():
-    late = datetime(2026, 11, 10, 23, 0, tzinfo=timezone.utc)
+    late = datetime(2026, 11, 10, 23, 0, tzinfo=UTC)
     assert _reserve("1" * 64, late, daily_cap=2).allowed
     assert _reserve("2" * 64, late + timedelta(minutes=10), daily_cap=2).allowed
 

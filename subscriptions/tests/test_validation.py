@@ -1,9 +1,8 @@
 """Validacion del payload del formulario (sin red, sin SMTP)."""
 
+import main
 import pytest
 from fastapi.testclient import TestClient
-
-import main
 
 
 @pytest.fixture
@@ -78,13 +77,11 @@ def test_subscribe_rejects_too_many_categories(client):
 
 
 def test_subscribe_clamps_max_papers(client, monkeypatch):
-    import db
     c, _ = client
     c.post(
         "/subscribe",
         data={"email": "y@example.com", "categories": "cs.DC", "max_papers": 999},
     )
-    pending = db._conn  # tests aislados, no llegamos a la DB de prod
     # Confirmamos via el token (mock)
     # Aqui solo verificamos que el endpoint no rompio
     # El clamp real se valida en otro test directamente sobre el handler

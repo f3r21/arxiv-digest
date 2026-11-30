@@ -1,11 +1,12 @@
-"""The listener's own SQLite DB: idempotency (replies_processed) and sent-reply log for daily caps."""
+"""The listener's own SQLite DB: idempotency (replies_processed) and sent-reply log for caps."""
 
 import json
 import sqlite3
+from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 DATA_DIR = Path("/app/data")
 DB_PATH = DATA_DIR / "replies_processed.db"
@@ -48,7 +49,7 @@ def init_db() -> None:
 
 def utc_day(when: datetime) -> str:
     """UTC calendar date of `when` (aware datetime), e.g. '2026-11-17'."""
-    return when.astimezone(timezone.utc).date().isoformat()
+    return when.astimezone(UTC).date().isoformat()
 
 
 def is_processed(msg_id: str) -> bool:
@@ -74,7 +75,7 @@ def record_reply_sent(msg_id: str, subscriber_id: int, when: datetime) -> None:
             "INSERT OR IGNORE INTO replies_sent "
             "(msg_id, subscriber_id, sent_day, sent_at) VALUES (?, ?, ?, ?)",
             (msg_id, subscriber_id, utc_day(when),
-             when.astimezone(timezone.utc).isoformat(timespec="seconds")),
+             when.astimezone(UTC).isoformat(timespec="seconds")),
         )
         c.execute(
             "INSERT OR IGNORE INTO replies_processed (msg_id) VALUES (?)",

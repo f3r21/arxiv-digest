@@ -2,12 +2,11 @@
 
 import importlib
 
+import manage_tokens
 import pytest
+import unsubscribe_tokens
 from itsdangerous import URLSafeTimedSerializer
 from itsdangerous.timed import TimestampSigner
-
-import manage_tokens
-import unsubscribe_tokens
 
 GOLDEN_SECRET = "contract-test-secret-0123456789abcdef"
 GOLDEN_SUB_ID = 42

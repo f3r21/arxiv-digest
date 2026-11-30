@@ -1,8 +1,6 @@
 """Tokens de confirmacion y unsubscribe."""
 
-import time
 
-import pytest
 
 import tokens
 

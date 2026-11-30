@@ -9,29 +9,35 @@ import json
 import logging
 import os
 import time
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
-from typing import Annotated, AsyncIterator
+from typing import Annotated
 from urllib.parse import quote
 
+import archive_repo
+import categories_catalog as cats
+import db
 import dns.exception
 import dns.resolver
+import email_outbound
+import tokens
 from disposable_email_domains import blocklist as _DISPOSABLE_PKG_BLOCKLIST
 from email_validator import EmailNotValidError, caching_resolver, validate_email
 from fastapi import BackgroundTasks, FastAPI, Form, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import (
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+)
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
-
-import archive_repo
-import categories_catalog as cats
-import db
-import email_outbound
-import tokens
 
 # Each message carries its own tag (INIT:, RESULT:, WARN:, ...).
 LOG_FORMAT = "%(asctime)s %(name)s %(message)s"
@@ -143,7 +149,11 @@ async def _rate_limit_handler(request: Request, exc: RateLimitExceeded) -> Respo
 # Es solo UI/cliente: el server valida individualmente cada codigo.
 PRESETS = [
     {"id": "ml", "label": "Machine Learning", "codes": ["cs.LG", "cs.AI", "stat.ML", "cs.NE"]},
-    {"id": "distsys", "label": "Distributed Systems", "codes": ["cs.DC", "cs.OS", "cs.NI", "cs.SY"]},
+    {
+        "id": "distsys",
+        "label": "Distributed Systems",
+        "codes": ["cs.DC", "cs.OS", "cs.NI", "cs.SY"],
+    },
     {"id": "theory", "label": "Theory", "codes": ["cs.CC", "cs.DS", "cs.IT", "cs.GT", "math.CO"]},
     {"id": "nlp", "label": "NLP", "codes": ["cs.CL", "cs.IR"]},
     {"id": "cv", "label": "Computer Vision", "codes": ["cs.CV"]},
@@ -235,18 +245,29 @@ def sitemap_xml() -> Response:
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
-        f'  <url><loc>{base}/</loc><changefreq>daily</changefreq><priority>1.0</priority></url>',
-        f'  <url><loc>{base}/privacy</loc><changefreq>monthly</changefreq><priority>0.3</priority></url>',
-        f'  <url><loc>{base}/terms</loc><changefreq>monthly</changefreq><priority>0.3</priority></url>',
-        f'  <url><loc>{base}/archive</loc><changefreq>daily</changefreq><priority>0.8</priority></url>',
+        f"  <url><loc>{base}/</loc><changefreq>daily</changefreq><priority>1.0</priority></url>",
+        (
+            f"  <url><loc>{base}/privacy</loc>"
+            "<changefreq>monthly</changefreq><priority>0.3</priority></url>"
+        ),
+        (
+            f"  <url><loc>{base}/terms</loc>"
+            "<changefreq>monthly</changefreq><priority>0.3</priority></url>"
+        ),
+        (
+            f"  <url><loc>{base}/archive</loc>"
+            "<changefreq>daily</changefreq><priority>0.8</priority></url>"
+        ),
     ]
     for category, _n in archive_repo.list_categories():
         lines.append(
-            f'  <url><loc>{base}/archive/{category}</loc><changefreq>daily</changefreq><priority>0.7</priority></url>'
+            f"  <url><loc>{base}/archive/{category}</loc>"
+            "<changefreq>daily</changefreq><priority>0.7</priority></url>"
         )
         for date_str in archive_repo.list_editions(category):
             lines.append(
-                f'  <url><loc>{base}/archive/{category}/{date_str}</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>'
+                f"  <url><loc>{base}/archive/{category}/{date_str}</loc>"
+                "<changefreq>monthly</changefreq><priority>0.5</priority></url>"
             )
     lines.append("</urlset>")
     return Response(content="\n".join(lines) + "\n", media_type="application/xml")
@@ -298,21 +319,30 @@ _PREVIEW_MOCK: dict = {
             "arxiv_id": "2510.12345",
             "title": "Linear-Time Attention via Structured State Spaces",
             "authors": ["A. Researcher", "B. Coauthor"],
-            "abstract": "We present a transformer architecture that scales linearly with sequence length, evaluated on language modeling benchmarks with competitive perplexity.",
+            "abstract": (
+                "We present a transformer architecture that scales linearly with sequence length, "
+                "evaluated on language modeling benchmarks with competitive perplexity."
+            ),
             "match_reason": "transformer",
         },
         {
             "arxiv_id": "2510.67890",
             "title": "Federated Scheduling for Edge Kubernetes Clusters",
             "authors": ["C. Author"],
-            "abstract": "A control-plane design that coordinates pod placement across geographically distributed edge nodes with sub-100ms latency targets.",
+            "abstract": (
+                "A control-plane design that coordinates pod placement across geographically "
+                "distributed edge nodes with sub-100ms latency targets."
+            ),
             "match_reason": "kubernetes",
         },
         {
             "arxiv_id": "2510.13579",
             "title": "Sparse-Reward Reinforcement Learning Without Shaping",
             "authors": ["D. Researcher"],
-            "abstract": "We propose an intrinsic motivation signal that allows agents to learn from sparse rewards without engineered reward shaping, with SOTA results on Atari.",
+            "abstract": (
+                "We propose an intrinsic motivation signal that allows agents to learn from "
+                "sparse rewards without engineered reward shaping, with SOTA results on Atari."
+            ),
             "match_reason": "reinforcement learning",
         },
     ],
@@ -370,7 +400,10 @@ def _get_dns_resolver():
 
 
 def _validate_email_address(raw_email: str) -> tuple[str | None, tuple[str, str, str] | None]:
-    """Validate and normalize email; returns (email_norm, None) or (None, (code, detail, html_msg))."""
+    """Validate and normalize email.
+
+    Returns (email_norm, None) or (None, (code, detail, html_msg)).
+    """
     check_deliverability = os.environ.get("EMAIL_CHECK_DELIVERABILITY", "1") == "1"
     test_env = os.environ.get("EMAIL_TEST_ENV", "0") == "1"
     try:
@@ -382,7 +415,10 @@ def _validate_email_address(raw_email: str) -> tuple[str | None, tuple[str, str,
             kwargs["dns_resolver"] = _get_dns_resolver()
         info = validate_email(raw_email, **kwargs)
     except (dns.exception.Timeout, dns.resolver.NoNameservers) as exc:
-        logger.warning("WARN: transient DNS error during email validation (%s); allowing signup", type(exc).__name__)
+        logger.warning(
+            "WARN: transient DNS error during email validation (%s); allowing signup",
+            type(exc).__name__,
+        )
         try:
             info = validate_email(
                 raw_email, check_deliverability=False, test_environment=test_env
@@ -500,7 +536,7 @@ def subscribe(
     request: Request,
     background_tasks: BackgroundTasks,
     email: Annotated[str, Form()],
-    categories: Annotated[list[str], Form()] = [],
+    categories: Annotated[list[str], Form()] = [],  # noqa: B006  # FastAPI Form() default
     keywords: Annotated[str, Form()] = "",
     max_papers: Annotated[int, Form()] = 15,
     website: Annotated[str, Form()] = "",
@@ -782,7 +818,7 @@ def manage_get(
 def manage_post(
     request: Request,
     token: Annotated[str, Query()],
-    categories: Annotated[list[str], Form()] = [],
+    categories: Annotated[list[str], Form()] = [],  # noqa: B006  # FastAPI Form() default
     keywords: Annotated[str, Form()] = "",
     max_papers: Annotated[int, Form()] = 15,
 ) -> HTMLResponse:
@@ -806,7 +842,8 @@ def manage_post(
     max_p = max(1, min(int(max_papers), 30))
     if not valid_cats or len(valid_cats) > 20:
         form_error = (
-            "Keep at least one arXiv category selected — or use the unsubscribe link below to cancel."
+            "Keep at least one arXiv category selected — "
+            "or use the unsubscribe link below to cancel."
             if not valid_cats
             else f"Choose up to 20 categories (you have {len(valid_cats)} selected)."
         )
@@ -957,7 +994,12 @@ def archive_feed(category: str) -> Response:
         # Build a short HTML summary
         summary_lines = [f"<p>{len(ed.papers)} papers in {category} for {d}.</p><ol>"]
         for p in ed.papers[:10]:
-            t = (p.get("title") or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            t = (
+                (p.get("title") or "")
+                .replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+            )
             arxiv_id = p.get("arxiv_id", "")
             summary_lines.append(
                 f'<li>{t} — <a href="https://arxiv.org/abs/{arxiv_id}">arxiv:{arxiv_id}</a></li>'

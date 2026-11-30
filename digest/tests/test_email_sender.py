@@ -1,9 +1,7 @@
 """Tests for email_sender: HTML autoescape, TLS verification, and UTC browser links."""
 
 import ssl
-from datetime import date, datetime, timezone
-
-import pytest
+from datetime import UTC, date, datetime
 
 import email_sender
 
@@ -196,9 +194,9 @@ def test_view_in_browser_url_uses_utc_date_when_local_date_is_behind(monkeypatch
     class FakeDateTime:
         @staticmethod
         def now(tz=None):
-            assert tz == timezone.utc
+            assert tz == UTC
             # Local date is 2026-11-30 (e.g. UTC-5 at 21:30), UTC is already 2026-12-01.
-            return datetime(2026, 12, 1, 2, 30, tzinfo=timezone.utc)
+            return datetime(2026, 12, 1, 2, 30, tzinfo=UTC)
 
     monkeypatch.setattr(email_sender.smtplib, "SMTP", RecordingSMTP)
     monkeypatch.setattr(email_sender, "SMTP_USE_TLS", False)

@@ -9,11 +9,12 @@ leemos. Las tablas de estado per-usuario y el contador de issues son nuestros.
 
 import json
 import sqlite3
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 DATA_DIR = Path("/app/data")
 DB_PATH = DATA_DIR / "subscribers.db"
@@ -70,7 +71,7 @@ def get_unseen_for(subscriber_id: int, arxiv_ids: list[str]) -> set[str]:
     with _conn() as c:
         placeholders = ",".join("?" for _ in arxiv_ids)
         rows = c.execute(
-            f"SELECT arxiv_id FROM subscriber_seen_papers "
+            f"SELECT arxiv_id FROM subscriber_seen_papers "  # noqa: S608  # placeholders only; values bound
             f"WHERE subscriber_id = ? AND arxiv_id IN ({placeholders})",
             (subscriber_id, *arxiv_ids),
         ).fetchall()
@@ -140,7 +141,7 @@ def issue_started_since(since_utc: datetime) -> bool:
     digest_issues.sent_at is SQLite CURRENT_TIMESTAMP: UTC text in
     'YYYY-MM-DD HH:MM:SS', which compares correctly as a string.
     """
-    threshold = since_utc.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    threshold = since_utc.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S")
     with _conn() as c:
         row = c.execute(
             "SELECT 1 FROM digest_issues WHERE sent_at >= ? LIMIT 1",

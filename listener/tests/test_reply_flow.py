@@ -2,6 +2,7 @@
 
 import db
 import main
+
 from tests.conftest import make_paper
 
 PAPERS = [

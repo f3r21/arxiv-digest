@@ -2,13 +2,13 @@
 
 import logging
 
-import pytest
-import requests
-
 import db
 import main
+import pytest
+import requests
 from inbox.mailhog import MailhogBackend
 from inbox.mailsac import MailsacBackend
+
 from tests.conftest import make_paper
 
 BASE = "https://mailsac.test/api"

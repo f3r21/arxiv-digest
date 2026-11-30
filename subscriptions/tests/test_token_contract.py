@@ -2,9 +2,8 @@
 
 import importlib
 
-from itsdangerous import URLSafeTimedSerializer
-
 import tokens
+from itsdangerous import URLSafeTimedSerializer
 
 GOLDEN_SECRET = "contract-test-secret-0123456789abcdef"
 GOLDEN_SUB_ID = 42
@@ -18,7 +17,8 @@ def test_golden_tokens_match_serializers(monkeypatch):
     reloaded = importlib.reload(tokens)
     try:
         assert reloaded.read_unsubscribe_token(GOLDEN_UNSUB_TOKEN) == GOLDEN_SUB_ID
-        # Golden manage token was issued at GOLDEN_TS (2023-11-14); with default 30d TTL it is expired.
+        # Golden manage token was issued at GOLDEN_TS (2023-11-14);
+        # with default 30d TTL it is expired.
         assert reloaded.read_manage_token(GOLDEN_MANAGE_TOKEN) is None
 
         # With a sufficiently large TTL, the signature itself is accepted for GOLDEN_SUB_ID.

@@ -7,9 +7,8 @@ import ssl
 from email.message import EmailMessage
 from pathlib import Path
 
-from jinja2 import Environment, FileSystemLoader, select_autoescape
-
 import tokens
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 logger = logging.getLogger("subscriptions")
 

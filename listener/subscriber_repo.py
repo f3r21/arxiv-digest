@@ -7,10 +7,11 @@ the caller leaves the message unprocessed for the next poll.
 
 import json
 import sqlite3
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 DATA_DIR = Path("/app/data")
 DB_PATH = DATA_DIR / "subscribers.db"

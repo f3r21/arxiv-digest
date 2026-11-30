@@ -5,6 +5,7 @@ import re
 import smtplib
 
 import main
+
 from tests.conftest import make_paper
 
 TAG = re.compile(r"^(INIT|RESULT|WARN|ERROR|PROFILE): ")

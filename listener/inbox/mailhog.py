@@ -24,7 +24,7 @@ class MailhogBackend:
     self_addr: str
 
     @classmethod
-    def from_env(cls) -> "MailhogBackend":
+    def from_env(cls) -> MailhogBackend:
         return cls(
             list_url=os.environ.get(
                 "MAILHOG_API", "http://mailhog:8025/api/v2/messages"

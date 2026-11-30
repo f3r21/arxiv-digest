@@ -1,13 +1,13 @@
-"""Failure handling: which errors are terminal for a message and which leave it for the next poll."""
+"""Failure handling: which errors are terminal for a message vs retried on the next poll."""
 
 import logging
 import smtplib
 import sqlite3
 
-import pytest
-
 import db
 import main
+import pytest
+
 from tests.conftest import make_paper
 
 PAPERS = [make_paper("2411.00001", "One")]

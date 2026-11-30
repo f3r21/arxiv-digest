@@ -2,7 +2,6 @@
 
 from filter_engine import apply_filters
 
-
 PAPER_KUBE = {
     "arxiv_id": "1",
     "title": "Kubernetes Scheduling",
@@ -84,6 +83,6 @@ def test_apply_filters_does_not_mutate_input_papers():
 
     assert len(matched_kw) == 1 and "match_reason" in matched_kw[0]
     assert len(matched_author) == 1 and "match_reason" in matched_author[0]
-    for orig, before in zip(shared, snapshot):
+    for orig, before in zip(shared, snapshot, strict=True):
         assert "match_reason" not in orig
         assert orig == before
