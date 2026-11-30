@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
-          python-version: "3.11"
+          python-version: "3.14"
           cache: pip
           cache-dependency-path: requirements-dev.txt
       - name: Install ruff
@@ -33,27 +33,26 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
-          python-version: "3.11" # Wave 2: bump to 3.14
+          python-version: "3.14"
           cache: pip
           cache-dependency-path: |
             ${{ matrix.service }}/requirements.txt
             requirements-dev.txt
       - name: Install dependencies
         run: |
-          pip install --no-cache-dir -r "${{ matrix.service }}/requirements.txt" -r requirements-dev.txt
+          pip install --no-cache-dir --require-hashes -r "${{ matrix.service }}/requirements.txt"
+          pip install --no-cache-dir -r requirements-dev.txt
       - name: Run pytest
         working-directory: ${{ matrix.service }}
         run: pytest
 
   audit:
     runs-on: ubuntu-latest
-    # Wave 2: remove continue-on-error after #15 bumps
-    continue-on-error: true
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
-          python-version: "3.11"
+          python-version: "3.14"
           cache: pip
           cache-dependency-path: requirements-dev.txt
       - name: Install pip-audit
@@ -62,5 +61,5 @@ jobs:
         run: |
           for svc in subscriptions digest listener translator; do
             echo "=== Auditing ${svc}/requirements.txt ==="
-            pip-audit -r "${svc}/requirements.txt"
+            pip-audit --require-hashes -r "${svc}/requirements.txt"
           done

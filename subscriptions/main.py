@@ -17,6 +17,7 @@ from urllib.parse import quote
 
 import dns.exception
 import dns.resolver
+from disposable_email_domains import blocklist as _DISPOSABLE_PKG_BLOCKLIST
 from email_validator import EmailNotValidError, caching_resolver, validate_email
 from fastapi import BackgroundTasks, FastAPI, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
@@ -46,10 +47,6 @@ SUBSCRIBE_RATE_PER_DAY = int(os.environ.get("SUBSCRIBE_RATE_PER_DAY", "5"))
 # Confirmation emails per UTC day across all recipients. Resend's free tier
 # allows 100 emails/day shared with the digest, so keep this well below it.
 CONFIRM_DAILY_CAP = int(os.environ.get("CONFIRM_DAILY_CAP", "20"))
-try:
-    from disposable_email_domains import blocklist as _DISPOSABLE_PKG_BLOCKLIST
-except ImportError:
-    _DISPOSABLE_PKG_BLOCKLIST = frozenset()
 
 DISPOSABLE_BLOCKLIST = {
     d.strip().lower()
