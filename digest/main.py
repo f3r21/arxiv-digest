@@ -22,7 +22,6 @@ from subscriber_repo import (
     Subscriber,
     finalize_issue,
     get_unseen_for,
-    init_state_tables,
     issue_started_since,
     list_active_subscribers,
     next_issue_number,
@@ -340,7 +339,6 @@ def catch_up_if_missed(now: datetime | None = None) -> bool:
 
 
 def main() -> None:
-    init_state_tables()
     ALIVE_FILE.touch(exist_ok=True)
     if os.environ.get("RUN_NOW", "0") == "1":
         logger.info("INIT: RUN_NOW=1, ejecutando digest inmediato")

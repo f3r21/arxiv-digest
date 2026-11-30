@@ -83,19 +83,40 @@ def env(tmp_path, monkeypatch):
     monkeypatch.delenv("TRANSLATOR_URL", raising=False)
 
     with sqlite3.connect(tmp_path / "subscribers.db") as c:
-        c.execute(
+        c.executescript(
             """
             CREATE TABLE subscribers (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                email TEXT NOT NULL UNIQUE,
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                email           TEXT NOT NULL UNIQUE COLLATE NOCASE,
                 categories_json TEXT NOT NULL,
-                keywords_json TEXT NOT NULL DEFAULT '[]',
-                max_papers INTEGER NOT NULL DEFAULT 10,
-                unsubscribed_at TEXT
-            )
+                keywords_json   TEXT NOT NULL DEFAULT '[]',
+                max_papers      INTEGER NOT NULL DEFAULT 15,
+                confirmed_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                unsubscribed_at TEXT,
+                source          TEXT DEFAULT 'web'
+            );
+            CREATE TABLE subscriber_seen_papers (
+                subscriber_id INTEGER NOT NULL
+                    REFERENCES subscribers(id) ON DELETE CASCADE,
+                arxiv_id      TEXT NOT NULL,
+                seen_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (subscriber_id, arxiv_id)
+            );
+            CREATE TABLE subscriber_last_digest (
+                subscriber_id INTEGER PRIMARY KEY
+                    REFERENCES subscribers(id) ON DELETE CASCADE,
+                issue         INTEGER NOT NULL,
+                sent_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                papers_json   TEXT NOT NULL
+            );
+            CREATE TABLE digest_issues (
+                id                INTEGER PRIMARY KEY AUTOINCREMENT,
+                sent_at           TEXT DEFAULT CURRENT_TIMESTAMP,
+                subscriber_count  INTEGER NOT NULL,
+                total_papers_sent INTEGER NOT NULL
+            );
             """
         )
-    subscriber_repo.init_state_tables()
 
     FakeSMTP.sent = []
     FakeSMTP.failing_recipients = set()

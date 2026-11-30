@@ -45,35 +45,6 @@ def _conn() -> Iterator[sqlite3.Connection]:
         c.close()
 
 
-def init_state_tables() -> None:
-    """Crea tablas que el digest necesita. Idempotente.
-
-    Si el servicio subscriptions arranco primero (lo normal), las tablas ya
-    existen y esto es no-op. Si no, las creamos para no chocar al primer run.
-    """
-    with _conn() as c:
-        c.executescript("""
-            CREATE TABLE IF NOT EXISTS subscriber_seen_papers (
-                subscriber_id INTEGER NOT NULL,
-                arxiv_id      TEXT NOT NULL,
-                seen_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (subscriber_id, arxiv_id)
-            );
-            CREATE TABLE IF NOT EXISTS subscriber_last_digest (
-                subscriber_id INTEGER PRIMARY KEY,
-                issue         INTEGER NOT NULL,
-                sent_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                papers_json   TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS digest_issues (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                sent_at TEXT DEFAULT CURRENT_TIMESTAMP,
-                subscriber_count INTEGER NOT NULL,
-                total_papers_sent INTEGER NOT NULL
-            );
-        """)
-
-
 def list_active_subscribers() -> list[Subscriber]:
     with _conn() as c:
         rows = c.execute(

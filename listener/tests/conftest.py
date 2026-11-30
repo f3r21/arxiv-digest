@@ -1,11 +1,15 @@
 """Shared fixtures: isolated SQLite files, an in-memory inbox and a fake SMTP server."""
 
 import json
+import os
 import sqlite3
 import sys
 from pathlib import Path
 
 import pytest
+
+os.environ.setdefault("SUBSCRIPTIONS_SECRET", "0" * 64)
+os.environ.setdefault("PUBLIC_BASE_URL", "https://localhost")
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
