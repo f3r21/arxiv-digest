@@ -258,6 +258,18 @@ Procedimiento WAL-safe (en 7 pasos, **no** extraer sobre archivos WAL vivos):
    SSH 'cd ~/arxiv-digest && docker compose -f docker-compose.prod.yml --env-file .env.prod up -d && docker ps'
    ```
 
+### 11. "Quiero hacer rollback a un deploy anterior (`IMAGE_TAG`)"
+
+`tools/build_and_push.sh` tagea y pushea cada imagen con `:latest` y `:<git-sha>`. Para revertir en la VM sin rebuild:
+
+```bash
+SSH 'cd ~/arxiv-digest && IMAGE_TAG=<sha> ./tools/deploy.sh'
+```
+
+Para fijar esa versión entre reinicios/deploys posteriores, setear `IMAGE_TAG=<sha>` en `.env.prod` (default en `docker-compose.prod.yml`: `latest`).
+
+> Nota CI: los workflows de GitHub Actions (`.github/workflows/ci.yml`) corren `ruff`, `pytest` y `pip-audit` en cada push/PR a `main` antes de buildear imágenes.
+
 ---
 
 ## Emergencias

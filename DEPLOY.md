@@ -366,10 +366,18 @@ Encrypt (puede tardar 30 s).
 **Para actualizar código después:**
 ```bash
 # en tu laptop
-./tools/build_and_push.sh        # rebuilds + pushes
+./tools/build_and_push.sh        # rebuilds + pushes (:latest y :<git-sha>)
 # en la VM
 ./tools/deploy.sh                # pull + up (Docker detecta cambios y reinicia)
 ```
+
+**Rollback a una versión anterior (`IMAGE_TAG`):**
+
+`tools/build_and_push.sh` publica cada imagen con `:latest` y `:<git-sha>` (commit corto). Para volver a un build anterior en la VM:
+```bash
+IMAGE_TAG=<sha> ./tools/deploy.sh
+```
+Si necesitás que el pin sobreviva futuros `./tools/deploy.sh` sin env var, definí `IMAGE_TAG=<sha>` en `.env.prod` (por defecto `docker-compose.prod.yml` usa `${IMAGE_TAG:-latest}`).
 
 ---
 

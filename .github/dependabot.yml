@@ -1,0 +1,101 @@
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      root-pip:
+        patterns: ["*"]
+
+  - package-ecosystem: pip
+    directory: /subscriptions
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      subscriptions-pip:
+        patterns: ["*"]
+
+  - package-ecosystem: pip
+    directory: /digest
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      digest-pip:
+        patterns: ["*"]
+
+  - package-ecosystem: pip
+    directory: /listener
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      listener-pip:
+        patterns: ["*"]
+
+  - package-ecosystem: pip
+    directory: /translator
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      translator-pip:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /subscriptions
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      subscriptions-docker:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /digest
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      digest-docker:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /listener
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      listener-docker:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /translator
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      translator-docker:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]

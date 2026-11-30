@@ -55,7 +55,6 @@ services:
     env_file:
       - .env
     volumes:
-      - ./filters.yml:/app/filters.yml:ro
       - ./data:/app/data
     networks: [internal]
     healthcheck:

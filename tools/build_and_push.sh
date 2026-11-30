@@ -42,6 +42,14 @@ fi
 PLATFORM="linux/amd64"
 SERVICES=("subscriptions" "digest" "listener" "translator")
 
+# --- Verificar working tree limpio y resolver GIT_SHA ---
+if [ -n "$(git status --porcelain)" ] && [ "${ALLOW_DIRTY:-0}" != "1" ]; then
+    echo "ERROR: working tree tiene cambios sin commitear." >&2
+    echo "       Commitea primero o corre con ALLOW_DIRTY=1 ./tools/build_and_push.sh" >&2
+    exit 1
+fi
+GIT_SHA=$(git rev-parse --short HEAD)
+
 # Si pasan args, restringir a esos
 if [ "$#" -gt 0 ]; then
     SERVICES=("$@")
@@ -52,21 +60,25 @@ for svc in "${SERVICES[@]}"; do
         echo "ERROR: no existe el directorio $svc/" >&2
         exit 1
     fi
-    IMAGE="${DOCKERHUB_USER}/arxiv-digest-${svc}:latest"
+    BASE_IMAGE="${DOCKERHUB_USER}/arxiv-digest-${svc}"
+    IMAGE_LATEST="${BASE_IMAGE}:latest"
+    IMAGE_SHA="${BASE_IMAGE}:${GIT_SHA}"
     echo
     echo "============================================================"
-    echo ">> Build $svc -> $IMAGE  (platform: $PLATFORM)"
+    echo ">> Build $svc -> $IMAGE_LATEST + $IMAGE_SHA  (platform: $PLATFORM)"
     echo "============================================================"
-    docker build --platform "$PLATFORM" -t "$IMAGE" "./$svc"
+    docker build --platform "$PLATFORM" -t "$IMAGE_LATEST" -t "$IMAGE_SHA" "./$svc"
 
     echo
-    echo ">> Push $IMAGE"
-    docker push "$IMAGE"
+    echo ">> Push $IMAGE_LATEST"
+    docker push "$IMAGE_LATEST"
+    echo ">> Push $IMAGE_SHA"
+    docker push "$IMAGE_SHA"
 done
 
 echo
 echo "============================================================"
-echo "OK: ${#SERVICES[@]} imagen(es) publicadas en Docker Hub."
+echo "OK: ${#SERVICES[@]} imagen(es) publicadas en Docker Hub (tags: latest, ${GIT_SHA})."
 echo
 echo "URLs:"
 for svc in "${SERVICES[@]}"; do
@@ -77,3 +89,6 @@ echo "Para deployar en la VM:"
 echo "  ssh ubuntu@<IP>"
 echo "  cd ~/arxiv-digest"
 echo "  ./tools/deploy.sh"
+echo
+echo "Rollback a este commit:"
+echo "  IMAGE_TAG=${GIT_SHA} ./tools/deploy.sh"
