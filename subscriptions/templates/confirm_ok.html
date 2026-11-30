@@ -10,24 +10,24 @@
         Tomorrow at 7&nbsp;a.m. (your local time) the first edition lands in your inbox. <span class="muted-inline">Reply with the numbers of the papers you want and you get links to their PDFs back — usually within the hour.</span>
       </p>
 
-      <div class="status success" style="margin-top: var(--space-5); padding: var(--space-4);">
-        <div style="font-family: var(--font-serif); font-size: var(--text-lg); color: var(--text); margin-bottom: var(--space-3);">What you signed up for</div>
-        <div style="display: flex; gap: 0.4em; flex-wrap: wrap; margin-bottom: var(--space-3);">
-          {% for code in categories %}<span class="pill" style="background: var(--accent-soft); color: var(--accent); border-color: var(--accent);">{{ code }}</span>{% endfor %}
+      <div class="status success status-card">
+        <div class="status-card-title status-card-title--spaced">What you signed up for</div>
+        <div class="status-card-pills">
+          {% for code in categories %}<span class="pill status-card-pill">{{ code }}</span>{% endfor %}
         </div>
-        <div style="font-size: var(--text-sm); color: var(--text-muted); line-height: 1.7;">
-          Daily cap: <strong style="color: var(--text);">{{ subscriber.max_papers if subscriber else 15 }} papers</strong> &nbsp;·&nbsp; Keyword filter: <code style="font-family:var(--font-mono);background:var(--accent-soft);color:var(--accent);padding:0.05em 0.4em;border-radius:3px;">{% if subscriber and subscriber.keywords %}{{ subscriber.keywords|join(", ") }}{% else %}none — all papers in your categories{% endif %}</code><br>
-          Spanish translation: <strong style="color: var(--text);">on</strong> &nbsp;·&nbsp; Reply-to-PDF: <strong style="color: var(--text);">on</strong>
+        <div class="status-card-meta">
+          Daily cap: <strong>{{ subscriber.max_papers if subscriber else 15 }} papers</strong> &nbsp;·&nbsp; Keyword filter: <code class="status-card-code">{% if subscriber and subscriber.keywords %}{{ subscriber.keywords|join(", ") }}{% else %}none — all papers in your categories{% endif %}</code><br>
+          Spanish translation: <strong>on</strong> &nbsp;·&nbsp; Reply-to-PDF: <strong>on</strong>
         </div>
       </div>
 
-      <div class="btn-row" style="margin-top: var(--space-5);">
+      <div class="btn-row hero-actions">
         <a href="/#today" class="btn primary">See a sample edition →</a>
         <a href="{{ manage_url }}" class="ghost-link">Edit preferences</a>
       </div>
 
-      <p class="form-trust" style="margin-top: var(--space-5);">
-        First edition arrives <strong style="color: var(--text); font-weight: 600;">tomorrow at 7&nbsp;a.m.</strong><span class="sep">·</span>Manage link valid for 30 days
+      <p class="form-trust hero-trust">
+        First edition arrives <strong>tomorrow at 7&nbsp;a.m.</strong><span class="sep">·</span>Manage link valid for 30 days
       </p>
     </section>
 

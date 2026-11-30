@@ -4,27 +4,27 @@
 {% block content %}
 
     <section class="hero" aria-labelledby="hero-title">
-      <p class="eyebrow" style="color: var(--danger);">Token expired</p>
+      <p class="eyebrow eyebrow-danger">Token expired</p>
       <h1 id="hero-title" class="hero-title">This <em>link</em> has expired.</h1>
       <p class="hero-lead">
         Confirmation links are valid for 48 hours — after that they become inert, so a stale link can't be used by someone else. <span class="muted-inline">Subscribe again to start over.</span>
       </p>
 
-      <div class="status error" style="margin-top: var(--space-5); padding: var(--space-4);">
-        <div style="font-family: var(--font-serif); font-size: var(--text-lg); margin-bottom: var(--space-2); color: var(--text);">Why this happens</div>
-        <ul style="margin: 0; padding-left: 1.4em; color: var(--text-muted); font-size: var(--text-sm); line-height: 1.7;">
+      <div class="status error status-card">
+        <div class="status-card-title">Why this happens</div>
+        <ul class="status-card-list">
           <li>The link is older than 48&nbsp;hours.</li>
           <li>The link was already clicked once (each is single-use).</li>
           <li>The link was modified in transit (rare, usually an over-zealous email client).</li>
         </ul>
       </div>
 
-      <div class="btn-row" style="margin-top: var(--space-5);">
+      <div class="btn-row hero-actions">
         <a href="/#subscribe" class="btn primary">← Subscribe again</a>
         <a href="/" class="ghost-link">Back to landing</a>
       </div>
 
-      <p class="form-trust" style="margin-top: var(--space-5);">
+      <p class="form-trust hero-trust">
         We don't store anything about you between attempts<span class="sep">·</span>Subscribing again creates a fresh record
       </p>
     </section>

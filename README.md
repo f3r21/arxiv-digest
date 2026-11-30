@@ -201,14 +201,6 @@ del envío. Configuración relevante en `docker-compose.yml`:
   ningún otro código. También puedes bajar solo ese contenedor:
   `docker compose stop translator`.
 
-## Filtros legacy (`filters.yml`)
-
-`filters.yml` ya no es la fuente de verdad. Cada suscriptor elige sus
-categorías y keywords desde el formulario web; el digest combina las de todos
-los suscriptores activos en una sola query a arXiv.
-
-El archivo queda como referencia y para el script `tools/send_test_reply.py`.
-
 ## Modo live: Brevo + Mailsac
 
 Para recibir el digest en un correo real **sin Gmail + app password**:
@@ -299,16 +291,16 @@ docker compose down -v    # ademas borra los volumenes (estado limpio)
 - **Fin de línea**: el repo incluye `.gitattributes` que fuerza LF. No cambies
   `core.autocrlf`; con clonar normal es suficiente. Esto evita que los
   Dockerfiles y el código se rompan dentro de los contenedores Linux.
-- **Docker Desktop**: usa el backend WSL2. El bind mount de `./data`, `./pdfs` y
-  `filters.yml` funciona sin configuración extra.
+- **Docker Desktop**: usa el backend WSL2. El bind mount de `./data` y `./pdfs`
+  funciona sin configuración extra.
 - Todos los comandos funcionan igual en PowerShell. La única diferencia es el
   intérprete de Python del helper: `python` en Windows, `python3` en macOS/Linux.
 
 ## Troubleshooting
 
 - **El digest trae 0 papers / `429`**: `export.arxiv.org` aplica rate-limit por
-  IP y puede bloquear varios minutos. Espera y reintenta, o amplía las keywords
-  de `filters.yml`. Para una demostración, dispara el digest **con antelación**
+  IP y puede bloquear varios minutos. Espera y reintenta, o amplía tus
+  categorías/keywords desde `/manage`. Para una demostración, dispara el digest **con antelación**
   para que el email ya esté en MailHog.
 - **Puertos ocupados**: si algo ya usa el `1025` o el `8025`, cámbialos en
   `docker-compose.yml` (por ejemplo a `11025:1025` y `18025:8025`).
@@ -321,7 +313,6 @@ docker compose down -v    # ademas borra los volumenes (estado limpio)
 arxiv-digest/
 ├── docker-compose.yml      # orquesta los 6 servicios
 ├── .env.example            # plantilla de envs (copiar a .env)
-├── filters.yml             # legacy (referencia)
 ├── .gitattributes          # normaliza fin de linea (LF)
 ├── caddy/
 │   └── Caddyfile           # reverse proxy + HTTPS automatico

@@ -2,6 +2,7 @@
  * Extracted from Claude Design handoff. Tweaks panel + mock submit stripped
  * for production. See docs/DESIGN_BRIEF.md.
  */
+(() => {
 /* ====================================================================
      PRESET BUNDLES
   ==================================================================== */
@@ -739,3 +740,4 @@
     updateSelectedCount();
     syncPresetStates();
   }
+})();

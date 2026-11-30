@@ -142,7 +142,7 @@ def test_mailhog_listing_error_propagates(monkeypatch):
     monkeypatch.setattr("inbox.mailhog.requests.get", boom)
     backend = MailhogBackend(
         list_url="http://mh/api/v2/messages",
-        delete_url="http://mh/api/v1/messages",
+        message_url="http://mh/api/v1/messages",
         self_addr="digest@local",
     )
 
@@ -159,7 +159,7 @@ def test_mailhog_fetches_body_by_id(monkeypatch):
     monkeypatch.setattr("inbox.mailhog.requests.get", http.get)
     backend = MailhogBackend(
         list_url="http://mh/api/v2/messages",
-        delete_url="http://mh/api/v1/messages",
+        message_url="http://mh/api/v1/messages",
         self_addr="digest@local",
     )
 

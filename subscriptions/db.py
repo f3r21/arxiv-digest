@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 
 DATA_DIR = Path("/app/data")
 DB_PATH = DATA_DIR / "subscribers.db"
@@ -31,7 +32,7 @@ class SendDecision:
     """Outcome of asking the budget for one confirmation email."""
 
     allowed: bool
-    reason: str
+    reason: Literal["ok", "suppressed", "recipient_24h", "recipient_7d", "global_daily_cap"]
     send_id: int | None = None
 
 

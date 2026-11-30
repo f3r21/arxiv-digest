@@ -10,46 +10,6 @@ updates:
       root-pip:
         patterns: ["*"]
 
-  - package-ecosystem: pip
-    directory: /subscriptions
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 7
-    groups:
-      subscriptions-pip:
-        patterns: ["*"]
-
-  - package-ecosystem: pip
-    directory: /digest
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 7
-    groups:
-      digest-pip:
-        patterns: ["*"]
-
-  - package-ecosystem: pip
-    directory: /listener
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 7
-    groups:
-      listener-pip:
-        patterns: ["*"]
-
-  - package-ecosystem: pip
-    directory: /translator
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 7
-    groups:
-      translator-pip:
-        patterns: ["*"]
-
   - package-ecosystem: docker
     directory: /subscriptions
     schedule:

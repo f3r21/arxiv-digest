@@ -20,7 +20,7 @@ class MailhogBackend:
     """
 
     list_url: str
-    delete_url: str
+    message_url: str
     self_addr: str
 
     @classmethod
@@ -29,7 +29,7 @@ class MailhogBackend:
             list_url=os.environ.get(
                 "MAILHOG_API", "http://mailhog:8025/api/v2/messages"
             ),
-            delete_url=os.environ.get(
+            message_url=os.environ.get(
                 "MAILHOG_DELETE_API", "http://mailhog:8025/api/v1/messages"
             ),
             self_addr=os.environ.get("SELF_ADDR", "arxiv-digest@local"),
@@ -57,12 +57,12 @@ class MailhogBackend:
         return out
 
     def fetch_body(self, msg_id: str) -> str:
-        r = requests.get(f"{self.delete_url}/{msg_id}", timeout=5)
+        r = requests.get(f"{self.message_url}/{msg_id}", timeout=5)
         r.raise_for_status()
         return str(r.json()["Content"]["Body"])
 
     def delete_message(self, msg_id: str) -> None:
         try:
-            requests.delete(f"{self.delete_url}/{msg_id}", timeout=5)
+            requests.delete(f"{self.message_url}/{msg_id}", timeout=5)
         except requests.RequestException as exc:
             logger.warning("WARN: mailhog delete %s failed: %s", msg_id, exc)
