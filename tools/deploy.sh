@@ -63,6 +63,19 @@ for var in "${required_envs[@]}"; do
     fi
 done
 
+# P0 safety checks antes de pull/up
+expose_admin_val=$(grep -E '^EXPOSE_ADMIN=' "$ENV_FILE" | tail -n1 | cut -d= -f2- | sed -E 's/[[:space:]]*#.*$//; s/^[[:space:]"'\'']*//; s/[[:space:]"'\'']*$//' || true)
+if [ "$expose_admin_val" = "1" ]; then
+    echo "ERROR: EXPOSE_ADMIN=1 esta prohibido en produccion ($ENV_FILE). Usar EXPOSE_ADMIN=0." >&2
+    exit 1
+fi
+
+env_mode=$(stat -c '%a' "$ENV_FILE" 2>/dev/null || stat -f '%Lp' "$ENV_FILE" 2>/dev/null || echo "")
+if [ -n "$env_mode" ] && [ $(( 8#$env_mode & 077 )) -ne 0 ]; then
+    echo "WARN: $ENV_FILE tiene permisos demasiado abiertos ($env_mode); ajustando a 600." >&2
+    chmod 600 "$ENV_FILE"
+fi
+
 # --- Parse flags ---
 GITPULL=0
 FOLLOW_LOGS=0
@@ -93,7 +106,7 @@ echo
 echo ">> Esperando que los servicios queden healthy..."
 for i in {1..30}; do
     sleep 2
-    unhealthy=$(docker compose -f "$COMPOSE_FILE" ps --format json 2>/dev/null \
+    unhealthy=$(docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" ps --format json 2>/dev/null \
         | python3 -c "
 import json, sys
 for line in sys.stdin:
@@ -116,7 +129,7 @@ done
 # --- Status final ---
 echo
 echo ">> Status"
-docker compose -f "$COMPOSE_FILE" ps
+docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" ps
 
 # --- URLs utiles ---
 DOMAIN=$(grep -E "^SUBSCRIPTIONS_DOMAIN=" "$ENV_FILE" | cut -d= -f2-)

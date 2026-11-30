@@ -154,11 +154,21 @@ Puede tardar de 1 a 10 min.
    - 1 `TXT` (SPF): valor tipo `v=spf1 include:_spf.resend.com ~all`
    - 1 `TXT` o `CNAME` (DKIM): valor largo tipo `p=MII...`
    - 1 `MX` (return-path): tipo `feedback-smtp.us-east-1.amazonses.com` prio 10
-   - 1 `TXT` (DMARC, opcional pero recomendado):
-     `v=DMARC1; p=none; rua=mailto:tu@correo.com`
+   - 1 `TXT` (**DMARC, obligatorio**): crealo en FreeDNS con `Type=TXT`,
+     `Subdomain=_dmarc.<tu-subdominio>`, `Value=v=DMARC1; p=none`.
+
+   > [!WARNING]
+   > **RFC 7489 — No pongas `rua=mailto:tu@gmail.com`:** los destinatarios de
+   > reportes DMARC solo aceptan reportes de dominios externos si publican el
+   > registro DNS `<tu-subdominio>._report._dmarc.<report-domain>`. Gmail no
+   > lo publica, así que los reportes agregados fallan en silencio. Omití `rua=`
+   > (`v=DMARC1; p=none`) salvo que uses un servicio DMARC dedicado que sí
+   > publique ese registro.
+
 4. **Volvé a FreeDNS** → **Subdomains** → **Add a subdomain** por CADA uno:
    - Para TXT: type=`TXT`, subdomain=lo que diga Resend (ej. `resend._domainkey`
-     para DKIM, `@` para SPF), destination=el valor.
+     para DKIM, `@` para SPF, `_dmarc.<tu-subdominio>` para DMARC),
+     destination=el valor.
    - Para CNAME: type=`CNAME`, subdomain= el que diga Resend, destination=el
      target.
    - Para MX: type=`MX`, subdomain=`send`, destination=el host. **Prefiero**:
@@ -167,12 +177,17 @@ Puede tardar de 1 a 10 min.
 
    ```bash
    # mientras esperás, verificá que los TXT se propagaron:
-   dig +short TXT resend._domainkey.arxivdigest.mooo.com
-   dig +short TXT arxivdigest.mooo.com
+   dig +short TXT resend._domainkey.<tu-subdominio>
+   dig +short TXT <tu-subdominio>
+   dig +short TXT _dmarc.<tu-subdominio>
    ```
 
 6. Cuando Resend dice **Verified**, anda a **API Keys** → **Create API Key** →
    permisos `Sending access`. Guardá la key — empieza con `re_`.
+7. **Verificar headers en un email real:** después de completar la sección 8,
+   abrí un digest en Gmail → menú ⋮ → **Mostrar original** ("Show Original")
+   y confirmá `SPF: PASS`, `DKIM: PASS`, `DMARC: PASS` y que `DKIM-Signature`
+   incluye `list-unsubscribe` y `list-unsubscribe-post` dentro de `h=` (RFC 8058).
 
 ---
 
@@ -237,7 +252,11 @@ cd arxiv-digest
 
 cp .env.prod.example .env.prod
 nano .env.prod
+chmod 600 .env.prod
 ```
+
+> [!IMPORTANT]
+> **Seguridad de `.env.prod`:** dejá el archivo con `chmod 600 .env.prod` (solo lectura/escritura para `ubuntu`) y respaldá en tu password manager `SUBSCRIPTIONS_SECRET`, `SMTP_PASS`, `MAILSAC_API_KEY` y las URLs de Healthchecks.io (`HEALTHCHECK_URL`, `HEALTHCHECK_URL_LISTENER`, `BACKUP_HEALTHCHECK_URL`, `BACKUP_DRIVE_HEALTHCHECK_URL`).
 
 Rellenar mínimo:
 
@@ -263,6 +282,9 @@ MAILSAC_API_KEY=k_xxxxxxxx
 MAILSAC_INBOX=arxiv-replies@mailsac.com
 SELF_ADDR=digest@arxivdigest.mooo.com
 POLL_INTERVAL_S=2100   # 35 min; ver "Cuota de Mailsac" en la sección 5
+
+SUBSCRIBE_RATE_PER_HOUR=5
+SUBSCRIBE_RATE_PER_DAY=5
 
 SEED_SUBSCRIBER_CATEGORIES=cs.DC,cs.AI
 EXPOSE_ADMIN=0
@@ -377,6 +399,38 @@ Encrypt (puede tardar 30 s).
 
 ---
 
+## 8.5. Backups y Monitoring
+
+### Backups diarios (local + Google Drive)
+
+Configurá en la VM el cron de `ubuntu` (`crontab -e`) encadenando ambos scripts con `&&`:
+
+```cron
+0 8 * * * /home/ubuntu/arxiv-digest/tools/backup_local.sh && /home/ubuntu/arxiv-digest/tools/backup_drive.sh >> /var/log/arxiv-backup.log 2>&1
+```
+
+- **Por qué `&&` y no `;`:** si `backup_local.sh` falla, `backup_drive.sh` **aborta** en lugar de subir un snapshot viejo o incompleto a Drive.
+- **`tools/backup_local.sh`:** toma un snapshot online consistente en modo WAL mediante `sqlite3.backup` (`subscribers.db` y `replies_processed.db`), verifica `PRAGMA integrity_check`, aplica permisos `0600` sobre los artefactos y usa `sudo` automáticamente si los `-wal`/`-shm` creados por los contenedores pertenecen a `root`. Mantiene los últimos 7 backups locales en `/var/backups/arxiv/`.
+- **`tools/backup_drive.sh`:** sube el último `.tar.gz` a `gdrive:arxiv-backup/` vía `rclone` y rota archivos con más de 30 días.
+
+> [!WARNING]
+> **Google Cloud OAuth para `rclone`:** si dejás la app OAuth en modo **"Testing"**, Google expira el refresh token de Drive cada **7 días** y los backups se rompen en silencio. En Google Cloud Console → *OAuth consent screen*, pasá la app a **Production** (podés mantenerla privada/interna para tu propia cuenta sin enviar a verificación pública).
+
+### Monitoring (Healthchecks.io + UptimeRobot)
+
+Creá **4 checks** gratuitos en [healthchecks.io](https://healthchecks.io) y cargá sus URLs en `.env.prod`:
+
+| Variable | Qué monitorea | Cuándo pingea |
+|---|---|---|
+| `HEALTHCHECK_URL` | Digest diario (`digest/main.py`) | `/start`, `ok` o `/fail` en cada corrida (`0 7 * * *`, grace `25h`) |
+| `HEALTHCHECK_URL_LISTENER` | Listener de replies (`listener/main.py`) | Al terminar cada poll sin errores (`period = POLL_INTERVAL_S`, grace `>= 2 × POLL_INTERVAL_S`) |
+| `BACKUP_HEALTHCHECK_URL` | Backup local (`tools/backup_local.sh`) | Tras completar snapshot + `PRAGMA integrity_check` (diario, grace `25h`) |
+| `BACKUP_DRIVE_HEALTHCHECK_URL` | Backup off-VM (`tools/backup_drive.sh`) | Tras subir el `.tar.gz` a Google Drive (diario, grace `25h`) |
+
+Además, configurá un monitor HTTP(S) gratuito en [UptimeRobot](https://uptimerobot.com) apuntando a `https://<tu-subdominio>/health` (cada 5 min) para recibir alerta inmediata si Caddy o `subscriptions` dejan de responder.
+
+---
+
 ## 9. Preparar la demo de clase
 
 ```bash
@@ -389,7 +443,7 @@ Slide simple:
 - Título: "arxiv-digest - suscribite"
 - QR centrado, grande
 - URL como texto debajo (por si el QR no scaneo)
-- "Elegí tus categorías arXiv. Recibís un digest diario, podés responder con números y te llegan los PDFs."
+- "Elegí tus categorías arXiv. Recibís un digest diario, podés responder con números y te llegan los enlaces a los PDFs."
 
 Plan B: si arXiv blockea durante la demo, dispará un `run_digest` con papers
 mockeados igual que hiciste en testing (override de `fetch_papers`).
@@ -484,5 +538,6 @@ docker compose -f docker-compose.prod.yml --env-file .env.prod logs -f caddy
 | Mailsac inbox | Free (1500 calls/mes) | $0 |
 | **Total** | | **$0/mes** |
 
-Si superás los 100 emails/día de Resend (~150 suscriptores que reciben todos
-los días), Resend cobra **$20/mes por 50k emails**. Mucho margen.
+Si superás los 100 emails/día de Resend (~70–90 suscriptores que reciben todos
+los días, descontando el margen de confirmaciones y replies), Resend cobra
+**$20/mes por 50k emails**. Mucho margen.

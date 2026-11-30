@@ -59,7 +59,7 @@ services:
       - ./data:/app/data
     networks: [internal]
     healthcheck:
-      test: ["CMD", "test", "-f", "/tmp/alive"]
+      test: ["CMD", "python", "-c", "import os,sys,time; sys.exit(0 if time.time()-os.path.getmtime('/tmp/alive') < 1200 else 1)"]
       interval: 30s
       timeout: 3s
       retries: 5
@@ -83,7 +83,7 @@ services:
       - ./data:/app/data
     networks: [internal]
     healthcheck:
-      test: ["CMD", "test", "-f", "/tmp/alive"]
+      test: ["CMD", "python", "-c", "import os,sys,time; lim=int(os.environ.get('POLL_INTERVAL_S','30'))+300; sys.exit(0 if time.time()-os.path.getmtime('/tmp/alive') < lim else 1)"]
       interval: 30s
       timeout: 3s
       retries: 5

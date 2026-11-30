@@ -36,6 +36,10 @@
 
 	log {
 		output stdout
-		format console
+		format filter {
+			wrap console
+			request>remote_ip ip_mask 24 48
+			request>client_ip ip_mask 24 48
+		}
 	}
 }
