@@ -4,7 +4,7 @@
 ================================================
 
 Hoy: {{ papers|length }} {{ 'paper nuevo' if papers|length == 1 else 'papers nuevos' }}{% if read_time_min %}  ·  ~{{ read_time_min }} min de lectura{% endif %}.
-Responde con los números para recibir los PDFs.
+Responde con los números para recibir los enlaces a los PDFs.
 {% if papers %}
 
 --  EDITOR'S PICK  ----------------------------
@@ -17,7 +17,7 @@ Responde con los números para recibir los PDFs.
 
 {{ papers[0].abstract|wrap_abstract }}
 
-     >> Responde con  1  para recibir el PDF.
+     >> Responde con  1  para recibir el enlace al PDF.
 {% endif %}
 {% if papers|length > 1 %}
 
@@ -42,7 +42,7 @@ Responde con los números para recibir los PDFs.
 
 ------------------------------------------------
           THE DAILY ABSTRACT  -  {{ category_label }}
-   responde con los números para los PDFs
+   responde con los números para recibir los enlaces a los PDFs
 ------------------------------------------------
 {% if view_in_browser_url %}
 Ver esta edición online:
@@ -51,3 +51,7 @@ Ver esta edición online:
 Suscrito como {{ subscriber_email }}.
 Manage subscription:  {{ manage_url }}
 Unsubscribe:          {{ unsubscribe_url }}
+
+Thank you to arXiv for use of its open access interoperability.
+The Daily Abstract is an independent project and is not affiliated with,
+endorsed by, or sponsored by arXiv or Cornell University.

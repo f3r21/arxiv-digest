@@ -1,62 +1,91 @@
 {% extends "_base.html" %}
 {% block title %}Privacy — The Daily Abstract{% endblock %}
 {% block folio_label %}Privacy policy{% endblock %}
-{% block description %}The Daily Abstract privacy policy — we store only your email and category list. No trackers, no cookies, no ads. MIT-licensed open source.{% endblock %}
-{% block og_description %}The Daily Abstract privacy policy — we store only your email and category list. No trackers, no cookies, no ads.{% endblock %}
+{% block description %}The Daily Abstract privacy policy — data controller, exact fields stored, third-party processors, retention, and your rights under Peru Ley 29733 and GDPR.{% endblock %}
+{% block og_description %}The Daily Abstract privacy policy — data controller, exact fields stored, third-party processors, retention, and your rights under Peru Ley 29733 and GDPR.{% endblock %}
 {% block content %}
 
     <section class="hero" aria-labelledby="hero-title">
       <p class="eyebrow">Privacy policy</p>
       <h1 id="hero-title" class="hero-title">What we know about <em>you</em>.</h1>
       <p class="hero-lead">
-        Short version: your email address, your category list, and nothing else. No trackers, no analytics, no cookies.
+        Only what is needed to build and deliver your morning edition — no passwords, no cookies, no tracking pixels, and no data sold.
       </p>
     </section>
 
     <article class="prose" style="margin-top: var(--space-section);">
 
-      <h2>What we store</h2>
-      <p>When you subscribe, we record exactly these fields in our SQLite database:</p>
+      <h2>Data controller</h2>
+      <p>
+        <strong>Fernando Ramirez Arredondo</strong>, based in <strong>Arequipa, Peru</strong>
+        (<a href="mailto:f3rnandoramirezarredondo@gmail.com">f3rnandoramirezarredondo@gmail.com</a>),
+        is the controller of the personal data database registered as
+        <em>"Suscriptores de The Daily Abstract"</em>.
+      </p>
+
+      <h2>What we collect &amp; why</h2>
+      <p>
+        Subscriptions use passwordless double opt-in and signed links. We collect only the fields needed to curate, deliver, and protect the service:
+      </p>
       <ul>
-        <li>Your <strong>email address</strong> — to deliver the daily edition.</li>
-        <li>Your <strong>arXiv category list</strong> — to filter what lands in your edition.</li>
-        <li>Your <strong>keyword filter</strong>, if you provided one — for finer filtering within those categories.</li>
-        <li>Your <strong>daily cap</strong> (default 4) — to size each edition.</li>
-        <li>A <strong>signed token</strong> tied to your address — so management links in emails resolve to your account without a password.</li>
+        <li><strong>Email address</strong> (mandatory) — to send your confirmation email, daily editions, and reply-to-PDF responses.</li>
+        <li><strong>arXiv category list</strong> (mandatory) — 1 to 20 codes used to filter new papers for your edition.</li>
+        <li><strong>Keyword filter</strong> (optional) — up to 30 terms used to narrow matches within your chosen categories.</li>
+        <li><strong>Daily cap</strong> (optional, default 4, max 30) — maximum number of papers included in each morning edition.</li>
+        <li><strong>Subscription date</strong> — timestamp recorded when you confirm your subscription.</li>
+        <li><strong>30-day seen papers</strong> — arXiv paper IDs already sent to you, kept for 30&nbsp;days so editions don't repeat papers.</li>
+        <li><strong>Last edition snapshot</strong> — the numbered paper list from your latest digest, so replying with paper numbers resolves to the right arXiv PDF links.</li>
+        <li><strong>48-hour pending confirmation hash</strong> — a SHA-256 hash of your confirmation token and pending filter while waiting for double opt-in.</li>
+        <li><strong>7-day HMAC anti-abuse confirmation counters</strong> — a keyed HMAC-SHA256 digest of the normalized email address and timestamp, used solely to enforce per-recipient confirmation send limits (and, if you click "This wasn't me", a keyed HMAC suppression flag so we don't email that address again).</li>
       </ul>
 
-      <h2>What we don't store</h2>
+      <h2>What we don't collect &amp; browser storage</h2>
       <ul>
-        <li>Your name, location, IP address, browser fingerprint, or any analytics.</li>
-        <li>The papers you opened, replied with, or didn't read.</li>
-        <li>Any tracking pixels in emails — the digest ships as plain HTML with no remote images and no read receipts.</li>
-        <li>Cookies. The site sets none. Your subscription state lives in your email inbox, not your browser.</li>
+        <li><strong>No passwords</strong> — management and unsubscribe links use signed HMAC tokens instead of accounts or passwords.</li>
+        <li><strong>No cookies</strong> — this site sets zero cookies.</li>
+        <li><strong>No tracking pixels</strong> — emails contain no remote images, open tracking, or click trackers.</li>
+        <li><strong>No IP addresses persisted in SQLite</strong> — rate limiting runs strictly in memory, and rotating reverse-proxy logs mask client addresses to <code>/24</code> (IPv4) or <code>/48</code> (IPv6).</li>
+        <li><strong>Browser <code>localStorage</code></strong> — on landing and web pages, your browser stores a single 5-minute cache entry (<code>gh-stats-v1</code>) in <code>localStorage</code> for public GitHub repository stats (stars, last commit, open issues).</li>
       </ul>
 
-      <h2>Third parties</h2>
-      <p>We use three free-tier services to operate. Each receives the minimum data needed:</p>
+      <h2>Third-party processors &amp; international transfers</h2>
+      <p>
+        Operating the service requires transmitting minimal data to infrastructure and messaging providers outside Peru:
+      </p>
       <ul>
-        <li><strong>MyMemory</strong> — receives paper titles and abstracts to translate to Spanish. Does not receive your email or any identifying information.</li>
-        <li><strong>Brevo</strong> (SMTP relay) — receives the outbound email body and your address to deliver it. Does not see your category list.</li>
-        <li><strong>Mailsac</strong> (reply inbox) — receives inbound replies containing your address and the paper numbers you sent. Polled every 10&nbsp;minutes.</li>
+        <li><strong>Resend</strong> (Plus Five Five, Inc., United States) — outbound email delivery. Receives your email address and the rendered email body.</li>
+        <li><strong>Mailsac</strong> (Forking Software LLC, United States) — inbound reply inbox, polled roughly every 35&nbsp;minutes for reply-to-PDF requests. Receives your address and reply text only when you reply to an edition.</li>
+        <li><strong>MyMemory</strong> (Translated S.r.l., EU / Italy) — translates public arXiv paper titles and abstracts into Spanish. Receives <strong>zero personal data</strong>.</li>
+        <li><strong>Oracle Cloud Infrastructure</strong> (Santiago, Chile — <code>sa-santiago-1</code>) — hosts the application containers and live SQLite database.</li>
+        <li><strong>Google Drive</strong> — private off-VM backup storage (protected by TLS in transit and Google Drive encryption at rest) with a 30-day rotation.</li>
+        <li><strong>GitHub, Inc.</strong> (United States) — your browser requests public repository metadata directly from <code>api.github.com</code> to show repo stats in the sidebar and footer.</li>
+      </ul>
+
+      <h2>Retention &amp; deletion</h2>
+      <ul>
+        <li><strong>Unsubscribe</strong> — clicking the unsubscribe link in any email (plus confirmation, or your mail app's RFC&nbsp;8058 one-click button) <strong>permanently deletes</strong> your subscriber row, seen-paper history, and last-edition snapshot from the live database immediately.</li>
+        <li><strong>Backups</strong> — local VM backups rotate out after <strong>7&nbsp;days</strong>, and private off-VM Google Drive backups rotate out after <strong>30&nbsp;days</strong>.</li>
+        <li><strong>Unconfirmed signups</strong> — pending confirmation records expire and are purged automatically after <strong>48&nbsp;hours</strong>.</li>
+        <li><strong>Seen papers &amp; anti-abuse counters</strong> — seen-paper history prunes after <strong>30&nbsp;days</strong>; 7-day HMAC confirmation counters purge after <strong>7&nbsp;days</strong>.</li>
       </ul>
 
       <h2>Your rights</h2>
-      <p>You can:</p>
       <ul>
-        <li><strong>Edit</strong> your categories, keywords, or cap at any time via the manage link in any email.</li>
-        <li><strong>Unsubscribe</strong> with one click in any email, or reply <em>STOP</em>.</li>
-        <li><strong>Delete</strong> your record completely by replying <em>DELETE</em> — your row is purged within 24&nbsp;hours.</li>
-        <li><strong>Audit</strong> what we run — the entire codebase is on <a href="https://github.com/f3r21/arxiv-digest" target="_blank" rel="noopener">GitHub</a>, MIT-licensed.</li>
+        <li><strong>Self-service</strong> — edit your categories, keywords, or daily cap at any time using the signed manage link in any digest, or unsubscribe immediately via any email footer.</li>
+        <li><strong>Peru (Ley N.º&nbsp;29733 art.&nbsp;18 &amp; DS&nbsp;016-2024-JUS)</strong> — you may exercise your ARCO rights (Access, Rectification, Cancellation, Opposition) by emailing <a href="mailto:f3rnandoramirezarredondo@gmail.com">f3rnandoramirezarredondo@gmail.com</a>. Requests are answered within <strong>10&nbsp;business days</strong>. If you believe your rights are not respected, you may file a complaint with Peru's <em>Autoridad Nacional de Protección de Datos Personales (ANPD)</em>.</li>
+        <li><strong>EU / EEA (GDPR art.&nbsp;13)</strong> — where applicable, you have the right to access, rectify, erase, restrict, object to processing, and port your personal data by emailing <a href="mailto:f3rnandoramirezarredondo@gmail.com">f3rnandoramirezarredondo@gmail.com</a> (answered within <strong>1&nbsp;month</strong>), as well as the right to lodge a complaint with your local supervisory authority.</li>
+        <li><strong>Auditability</strong> — the entire codebase is MIT-licensed on <a href="https://github.com/f3r21/arxiv-digest" target="_blank" rel="noopener">GitHub</a>.</li>
       </ul>
 
       <h2>Contact</h2>
-      <p>This is a hobby project, not a company. Issues and questions go in the <a href="https://github.com/f3r21/arxiv-digest/issues" target="_blank" rel="noopener">repo issue tracker</a>. The maintainer is reachable through that channel.</p>
+      <p>
+        For privacy requests or personal data inquiries, email
+        <a href="mailto:f3rnandoramirezarredondo@gmail.com">f3rnandoramirezarredondo@gmail.com</a>.
+        For general bugs or technical questions, you can also open an issue on the
+        <a href="https://github.com/f3r21/arxiv-digest/issues" target="_blank" rel="noopener">GitHub issue tracker</a>.
+      </p>
 
-      <p style="font-style: italic; font-size: var(--text-sm); color: var(--text-faint); margin-top: var(--space-4);">Last updated: {{ today_label }}.</p>
+      <p style="font-style: italic; font-size: var(--text-sm); color: var(--text-faint); margin-top: var(--space-4);">Last updated: 2026-11-30.</p>
     </article>
 
-    
-
-    
 {% endblock %}

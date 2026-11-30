@@ -668,6 +668,15 @@
     border-color: var(--accent);
     background: var(--surface-elevated);
   }
+  input[aria-invalid="true"],
+  .cat-list[aria-invalid="true"] {
+    border-color: var(--danger);
+  }
+  .cat-list:focus { outline: none; }
+  .cat-list:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
   /* Keyboard focus indicators — invisible to mouse users, clear for keyboard nav */
   .btn:focus-visible,
   .preset:focus-visible,
@@ -899,7 +908,9 @@
     border-left: 3px solid var(--accent);
     font-size: var(--text-sm);
   }
-  .status.error { border-left-color: var(--danger); color: var(--danger); }
+  .status:focus { outline: none; }
+  .status:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .status.error { border-left-color: var(--danger); color: var(--text); }
   .status.success { border-left-color: var(--success); }
 
   .form-trust {

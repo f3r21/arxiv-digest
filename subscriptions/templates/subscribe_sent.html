@@ -1,0 +1,34 @@
+{% extends "_base.html" %}
+{% block title %}Confirmation sent — The Daily Abstract{% endblock %}
+{% block folio_label %}Confirmation sent{% endblock %}
+{% block description %}We've sent a confirmation link — valid for 48 hours. Click it once to activate tomorrow's 7 a.m. edition.{% endblock %}
+{% block og_description %}We've sent a confirmation link — valid for 48 hours. Click it once to activate tomorrow's 7 a.m. edition.{% endblock %}
+{% block content %}
+
+    <section class="hero" aria-labelledby="hero-title">
+      <p class="eyebrow">One step left</p>
+      <h1 id="hero-title" class="hero-title">Check your <em>inbox</em>.</h1>
+      <p class="hero-lead">
+        We've sent a confirmation link — valid for 48 hours. Click it once to activate tomorrow's 7 a.m. edition. <span class="muted-inline">Nothing activates until you confirm.</span>
+      </p>
+
+      <div class="status" role="region" aria-labelledby="sent-help-title" style="margin-top: var(--space-5); padding: var(--space-4);">
+        <div id="sent-help-title" style="font-family: var(--font-serif); font-size: var(--text-lg); margin-bottom: var(--space-2); color: var(--text);">If it doesn't arrive</div>
+        <ul style="margin: 0; padding-left: 1.4em; color: var(--text-muted); font-size: var(--text-sm); line-height: 1.7;">
+          <li>Wait a couple of minutes and check your spam or promotions folder.</li>
+          <li>Check the address for typos — you can always submit the form again.</li>
+          <li>If you previously clicked "This wasn't me" on an earlier email, that address won't receive new confirmations.</li>
+        </ul>
+      </div>
+
+      <div class="btn-row" style="margin-top: var(--space-5);">
+        <a class="btn primary" href="/#today">Browse sample editions →</a>
+        <a class="ghost-link" href="/">Back to landing</a>
+      </div>
+
+      <p class="form-trust" style="margin-top: var(--space-5);">
+        Link valid 48 h<span class="sep">·</span>No password<span class="sep">·</span>One-click unsubscribe
+      </p>
+    </section>
+
+{% endblock %}

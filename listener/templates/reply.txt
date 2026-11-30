@@ -17,3 +17,6 @@ Tomorrow at 7 a.m. (your local time) the next edition lands in your inbox.
 {% if manage_url %}Manage subscription:  {{ manage_url }}
 {% endif %}{% if unsubscribe_url %}Unsubscribe:          {{ unsubscribe_url }}
 {% endif %}
+Thank you to arXiv for use of its open access interoperability.
+The Daily Abstract is an independent project and is not affiliated with,
+endorsed by, or sponsored by arXiv or Cornell University.

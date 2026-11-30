@@ -9,15 +9,21 @@
       <p class="hero-lead">
         Adjust your categories, keywords, or daily cap. Changes take effect with tomorrow's edition. <span class="muted-inline">Your management link is yours alone — no password, no login.</span>
       </p>
+      {% if saved %}
+      <div id="manage-banner" class="status success" role="status" style="margin-top: var(--space-4);">Changes saved. Your updated categories, keywords, and daily cap take effect with tomorrow's 7 a.m. edition.</div>
+      {% elif form_error %}
+      <div id="manage-banner" class="status error" role="alert" style="margin-top: var(--space-4);">{{ form_error }}</div>
+      {% endif %}
     </section>
 
     <section id="subscribe" aria-labelledby="subscribe-heading">
       <div class="section-heading">
         <h2 id="subscribe-heading"><span class="sec-num">—</span> <span class="sec-name">Your subscription</span></h2>
-        <span class="section-sub">subscribed {{ subscriber.confirmed_at[:10] if subscriber.confirmed_at else "—" }} · {{ subscriber.categories|length }} categories</span>
+        <span class="section-sub">{% if subscriber.confirmed_at %}subscribed {{ subscriber.confirmed_at[:10] }} · {% endif %}{{ subscriber.categories|length }} {{ 'category' if subscriber.categories|length == 1 else 'categories' }}</span>
       </div>
 
-      <form id="subscribe-form" method="post" action="/manage?token={{ token }}" autocomplete="off" novalidate>
+      {% set active_codes = selected_codes|default([]) %}
+      <form id="subscribe-form" method="post" action="/manage?token={{ token }}" data-form-mode="manage" autocomplete="off">
 
         <div class="form-row">
           <label class="form-label" for="email-input">
@@ -53,7 +59,7 @@
         <!-- Cap inline (tweak) -->
         <div class="cap-inline" id="cap-inline-row">
           <label for="cap-inline-input">Daily cap</label>
-          <input id="cap-inline-input" type="number" min="1" max="30" value="{{ subscriber.max_papers }}">
+          <input id="cap-inline-input" type="number" min="1" max="30" value="{{ max_papers_value|default(subscriber.max_papers) }}">
           <span class="papers">papers per day · the editor's cut</span>
         </div>
 
@@ -63,14 +69,14 @@
             <span class="label-meta">— <span id="selected-count">0</span> selected of 155<span class="volume-hint"> · ≈&nbsp;<span id="volume-estimate">0</span>&nbsp;papers/day</span></span>
           </label>
           <input id="cat-search" type="search" placeholder="Search: cs.LG, transformer, optimization, biology…">
-          <div id="cat-list" class="cat-list">
+          <div id="cat-list" class="cat-list" tabindex="-1">
             {% for group, items in grouped_categories.items() %}
-            <details class="cat-group" data-group="{{ group }}"{% if loop.index <= 2 or items|selectattr('code', 'in', selected_codes)|list %} open{% endif %}>
+            <details class="cat-group" data-group="{{ group }}"{% if loop.index <= 2 or items|selectattr('code', 'in', active_codes)|list %} open{% endif %}>
               <summary>{{ group }} <span class="count">· {{ items|length }}</span></summary>
               <div class="cat-options">
                 {% for cat in items %}
                 <label class="cat-option" data-search="{{ cat.code|lower }} {{ cat.name|lower }}">
-                  <input type="checkbox" name="categories" value="{{ cat.code }}"{% if cat.code in selected_codes %} checked{% endif %}>
+                  <input type="checkbox" name="categories" value="{{ cat.code }}"{% if cat.code in active_codes %} checked{% endif %}>
                   <span class="code">{{ cat.code }}</span>
                   <span class="name">{{ cat.name }}</span>
                 </label>
@@ -89,7 +95,7 @@
                 Keywords filter
                 <span class="label-meta">— only include papers whose title or abstract mentions one of these</span>
               </label>
-              <textarea id="keywords" name="keywords" rows="2" placeholder="transformer, kubernetes, optimization">{{ keywords_str }}</textarea>
+              <textarea id="keywords" name="keywords" rows="2" placeholder="transformer, kubernetes, optimization">{{ keywords_str|default('') }}</textarea>
               <p class="hint">Comma-separated. Leave empty to include all papers in your categories.</p>
             </div>
             <div class="form-row cap-advanced">
@@ -97,7 +103,7 @@
                 Max papers per day
                 <span class="label-meta">— editor's cut</span>
               </label>
-              <input id="max_papers" type="number" name="max_papers" value="{{ subscriber.max_papers }}" min="1" max="30">
+              <input id="max_papers" type="number" name="max_papers" value="{{ max_papers_value|default(subscriber.max_papers) }}" min="1" max="30">
             </div>
           </div>
         </details>
@@ -106,7 +112,9 @@
           <button type="submit" class="btn primary" id="submit-btn">Save changes →</button>
           <a href="{{ unsubscribe_url }}" class="ghost-link" style="color: var(--danger); border-bottom-color: var(--border-strong); margin-left: 0.5rem;">or unsubscribe instead →</a>
         </div>
-        <p id="form-status" class="status" hidden></p>
+        <div class="status-region" aria-live="polite" aria-atomic="true">
+          <p id="form-status" class="status" hidden tabindex="-1"></p>
+        </div>
 
         <p class="form-trust">
           Token-based access · No password · Changes apply tomorrow morning

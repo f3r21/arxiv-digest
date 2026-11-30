@@ -49,12 +49,22 @@
   }
 
   function getSelectedCodes() {
+    if (!catList) return [];
     return Array.from(
       catList.querySelectorAll('input[name="categories"]:checked')
     ).map(i => i.value);
   }
 
+  function clearFieldError(el) {
+    if (!el) return;
+    el.removeAttribute('aria-invalid');
+    if (el.getAttribute('aria-describedby') === 'form-status') {
+      el.removeAttribute('aria-describedby');
+    }
+  }
+
   function renderChips() {
+    if (!selectedChips || !chipVol) return;
     const codes = getSelectedCodes();
     // wipe existing chips
     Array.from(selectedChips.querySelectorAll('.chip-pill, .placeholder')).forEach(n => n.remove());
@@ -70,8 +80,15 @@
         chip.type = 'button';
         chip.className = 'chip-pill';
         chip.title = 'Click to remove ' + c;
+        chip.setAttribute('aria-label', 'Remove ' + c);
         chip.dataset.code = c;
-        chip.innerHTML = '<span>' + c + '</span><span class="x">×</span>';
+        const labelSpan = document.createElement('span');
+        labelSpan.textContent = c;
+        const xSpan = document.createElement('span');
+        xSpan.className = 'x';
+        xSpan.setAttribute('aria-hidden', 'true');
+        xSpan.textContent = '×';
+        chip.append(labelSpan, xSpan);
         chip.addEventListener('click', () => setChecked(c, false));
         selectedChips.appendChild(chip);
       });
@@ -81,13 +98,15 @@
   }
 
   function updateSelectedCount() {
+    if (!catList) return;
     const codes = getSelectedCodes();
-    selectedCount.textContent = codes.length;
-    volumeEstimate.textContent = estimateVolume(codes);
+    if (selectedCount) selectedCount.textContent = codes.length;
+    if (volumeEstimate) volumeEstimate.textContent = estimateVolume(codes);
     renderChips();
   }
 
   function setChecked(code, checked) {
+    if (!catList) return;
     const input = catList.querySelector(`input[name="categories"][value="${code}"]`);
     if (input) {
       input.checked = checked;
@@ -95,12 +114,14 @@
         const group = input.closest('.cat-group');
         if (group) group.setAttribute('open', '');
       }
+      clearFieldError(catList);
       updateSelectedCount();
       syncPresetStates();
     }
   }
 
   function syncPresetStates() {
+    if (!presetsRow || !catList) return;
     Object.entries(PRESETS).forEach(([id, codes]) => {
       const btn = presetsRow.querySelector(`[data-preset-id="${id}"]`);
       if (!btn) return;
@@ -109,15 +130,20 @@
         return el && el.checked;
       });
       btn.classList.toggle('active', allSet);
+      btn.setAttribute('aria-pressed', allSet ? 'true' : 'false');
     });
   }
 
   presetsRow?.addEventListener('click', (e) => {
     const btn = e.target.closest('button.preset');
-    if (!btn) return;
+    if (!btn || !catList) return;
+    clearFieldError(catList);
     if (btn.id === 'clear-cats') {
       catList.querySelectorAll('input[name="categories"]:checked').forEach(i => i.checked = false);
-      document.querySelectorAll('.preset.active').forEach(b => b.classList.remove('active'));
+      presetsRow.querySelectorAll('.preset[data-preset-id]').forEach(b => {
+        b.classList.remove('active');
+        b.setAttribute('aria-pressed', 'false');
+      });
       updateSelectedCount();
       return;
     }
@@ -137,12 +163,13 @@
         }
       }
     });
-    btn.classList.toggle('active', !allSet);
+    syncPresetStates();
     updateSelectedCount();
   });
 
   catList?.addEventListener('change', (e) => {
     if (!e.target.matches('input[name="categories"]')) return;
+    clearFieldError(catList);
     updateSelectedCount();
     syncPresetStates();
   });
@@ -164,7 +191,29 @@
   /* Cap input sync (advanced ↔ inline) */
   const capAdvanced = document.getElementById('max_papers');
   const capInlineInput = document.getElementById('cap-inline-input');
-  function syncCap(from, to) { to.value = from.value; updateSelectedCount(); }
+  const initialCapValue = (capAdvanced && capAdvanced.value.trim())
+    ? capAdvanced.value.trim()
+    : ((capInlineInput && capInlineInput.value.trim()) ? capInlineInput.value.trim() : '4');
+
+  function syncCap(from, to) {
+    if (to) to.value = from.value;
+    updateSelectedCount();
+  }
+  function normalizeCapInput(fallback) {
+    const defVal = String(fallback || '4');
+    let raw = capAdvanced
+      ? capAdvanced.value.trim()
+      : (capInlineInput ? capInlineInput.value.trim() : '');
+    let num = parseInt(raw, 10);
+    if (!raw || Number.isNaN(num)) {
+      raw = defVal;
+    } else {
+      num = Math.max(1, Math.min(30, num));
+      raw = String(num);
+    }
+    if (capAdvanced) capAdvanced.value = raw;
+    if (capInlineInput) capInlineInput.value = raw;
+  }
   capAdvanced?.addEventListener('input', () => syncCap(capAdvanced, capInlineInput));
   capInlineInput?.addEventListener('input', () => syncCap(capInlineInput, capAdvanced));
 
@@ -196,19 +245,248 @@
   });
 
   /* ====================================================================
-     FORM SUBMIT — client-side guard only
-     The actual POST to /subscribe (or /manage) is handled by FastAPI;
-     the browser POSTs naturally when validation passes.
+     FORM SUBMIT — progressive enhancement for /subscribe and /manage
   ==================================================================== */
   const form = document.getElementById('subscribe-form');
   if (form) {
-    form.addEventListener('submit', (e) => {
+    form.noValidate = true;
+
+    const mode = form.dataset.formMode || 'subscribe';
+    const emailInput = document.getElementById('email-input');
+    const formStatus = document.getElementById('form-status');
+    const manageBanner = document.getElementById('manage-banner');
+    const submitBtn = document.getElementById('submit-btn');
+    const defaultBtnLabel = submitBtn ? submitBtn.textContent : '';
+    let isSubmitting = false;
+
+    function setFormStatus(type, message, { focus = false, describedField = null } = {}) {
+      if (!formStatus) return;
+      formStatus.className = 'status' + (type ? ' ' + type : '');
+      formStatus.setAttribute('role', type === 'error' ? 'alert' : 'status');
+      formStatus.textContent = message;
+      formStatus.hidden = false;
+      if (describedField) {
+        describedField.setAttribute('aria-invalid', 'true');
+        describedField.setAttribute('aria-describedby', 'form-status');
+      }
+      if (focus) {
+        formStatus.focus();
+      }
+    }
+
+    function clearFormStatus() {
+      if (!formStatus) return;
+      formStatus.hidden = true;
+      formStatus.textContent = '';
+      formStatus.className = 'status';
+      formStatus.removeAttribute('role');
+    }
+
+    function isValidEmailShape(val) {
+      return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val);
+    }
+
+    function mapSubscribeApiError(data) {
+      let detail = '';
+      if (data && Array.isArray(data.detail)) {
+        detail = data.detail.map(item => (item && item.msg) ? item.msg : '').filter(Boolean).join(' ');
+        const locs = data.detail.flatMap(item => Array.isArray(item?.loc) ? item.loc : []).map(String);
+        if (locs.includes('email')) {
+          return {
+            field: emailInput,
+            message: "That doesn't look like an email address — check for typos and try again.",
+          };
+        }
+        if (locs.includes('categories')) {
+          return {
+            field: catList,
+            message: 'Pick between 1 and 20 valid arXiv categories before subscribing.',
+          };
+        }
+      } else if (data) {
+        detail = String(data.detail || data.error || '');
+      }
+      const lower = detail.toLowerCase();
+      if (lower.includes('dominio') || lower.includes('disposable')) {
+        return {
+          field: emailInput,
+          message: "Disposable email addresses aren't supported — please use a permanent inbox.",
+        };
+      }
+      if (lower.includes('email')) {
+        return {
+          field: emailInput,
+          message: "That doesn't look like an email address — check for typos and try again.",
+        };
+      }
+      if (lower.includes('20') || lower.includes('maximo')) {
+        return {
+          field: catList,
+          message: 'Pick up to 20 arXiv categories — remove a few and try again.',
+        };
+      }
+      if (lower.includes('categoria') || lower.includes('category')) {
+        return {
+          field: catList,
+          message: 'Pick at least one arXiv category above before subscribing.',
+        };
+      }
+      return {
+        field: null,
+        message: 'Check your email and selected categories, then try again.',
+      };
+    }
+
+    emailInput?.addEventListener('input', () => clearFieldError(emailInput));
+
+    form.addEventListener('submit', async (e) => {
+      clearFormStatus();
+      clearFieldError(emailInput);
+      clearFieldError(catList);
+
+      if (mode === 'manage') {
+        normalizeCapInput(initialCapValue);
+        const codes = getSelectedCodes();
+        if (codes.length === 0) {
+          e.preventDefault();
+          if (manageBanner) manageBanner.hidden = true;
+          setFormStatus(
+            'error',
+            'Keep at least one arXiv category selected — or use the unsubscribe link below to cancel.',
+            { focus: true, describedField: catList }
+          );
+          return;
+        }
+        if (codes.length > 20) {
+          e.preventDefault();
+          if (manageBanner) manageBanner.hidden = true;
+          setFormStatus(
+            'error',
+            'Pick up to 20 arXiv categories — you currently have ' + codes.length + ' selected.',
+            { focus: true, describedField: catList }
+          );
+          return;
+        }
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.setAttribute('aria-busy', 'true');
+          submitBtn.textContent = 'Saving changes…';
+        }
+        return; // let native POST proceed
+      }
+
+      // Subscribe mode: async JSON submit with progressive fallback
+      e.preventDefault();
+      if (isSubmitting) return;
+
+      normalizeCapInput('4');
+
+      const emailVal = emailInput ? emailInput.value.trim() : '';
+      if (!emailVal) {
+        setFormStatus(
+          'error',
+          'Enter your email address so we know where to send the confirmation link.',
+          { describedField: emailInput }
+        );
+        emailInput?.focus();
+        return;
+      }
+      if (!isValidEmailShape(emailVal)) {
+        setFormStatus(
+          'error',
+          "That doesn't look like an email address — check for typos and try again.",
+          { describedField: emailInput }
+        );
+        emailInput?.focus();
+        return;
+      }
+
       const codes = getSelectedCodes();
       if (codes.length === 0) {
-        e.preventDefault();
-        alert('Pick at least one category before subscribing.');
+        setFormStatus(
+          'error',
+          'Pick at least one arXiv category above (or try a quick preset) before subscribing.',
+          { describedField: catList }
+        );
+        if (catList) {
+          if (!catList.hasAttribute('tabindex')) catList.tabIndex = -1;
+          catList.focus();
+        }
+        return;
       }
-      // else: let the browser POST naturally to form.action
+      if (codes.length > 20) {
+        setFormStatus(
+          'error',
+          'Pick up to 20 arXiv categories — you currently have ' + codes.length + ' selected.',
+          { describedField: catList }
+        );
+        if (catList) {
+          if (!catList.hasAttribute('tabindex')) catList.tabIndex = -1;
+          catList.focus();
+        }
+        return;
+      }
+
+      isSubmitting = true;
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.setAttribute('aria-busy', 'true');
+        submitBtn.textContent = 'Sending confirmation…';
+      }
+
+      try {
+        const res = await fetch(form.getAttribute('action') || '/subscribe', {
+          method: 'POST',
+          headers: { Accept: 'application/json' },
+          body: new FormData(form),
+        });
+        if (res.status === 202) {
+          setFormStatus(
+            'success',
+            "Check your inbox. A confirmation link is on its way — valid for 48 hours. Click it once to activate tomorrow's 7 a.m. edition.",
+            { focus: true }
+          );
+        } else if (res.status === 400 || res.status === 422) {
+          let data = {};
+          try { data = await res.json(); } catch (_) {}
+          const mapped = mapSubscribeApiError(data);
+          setFormStatus('error', mapped.message, {
+            describedField: mapped.field,
+            focus: !mapped.field,
+          });
+          if (mapped.field) {
+            if (mapped.field === catList && !catList.hasAttribute('tabindex')) {
+              catList.tabIndex = -1;
+            }
+            mapped.field.focus();
+          }
+        } else if (res.status === 429) {
+          setFormStatus(
+            'error',
+            'Too many signup requests from this connection right now. Wait a bit and try again — your selections are still here.',
+            { focus: true }
+          );
+        } else {
+          setFormStatus(
+            'error',
+            "Couldn't reach the server. Check your connection and try again — your selections are still here.",
+            { focus: true }
+          );
+        }
+      } catch (_) {
+        setFormStatus(
+          'error',
+          "Couldn't reach the server. Check your connection and try again — your selections are still here.",
+          { focus: true }
+        );
+      } finally {
+        isSubmitting = false;
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.removeAttribute('aria-busy');
+          submitBtn.textContent = defaultBtnLabel;
+        }
+      }
     });
   }
 
@@ -457,4 +735,7 @@
       .catch(() => { /* offline / blocked — silent fall back */ });
   })();
 
-  if (catList) updateSelectedCount();
+  if (catList) {
+    updateSelectedCount();
+    syncPresetStates();
+  }

@@ -28,3 +28,8 @@ activate without confirmation. To stop further confirmation
 emails to this address, open:
 
   {{ not_me_url }}
+
+------------------------------------------------
+Thank you to arXiv for use of its open access interoperability.
+The Daily Abstract is an independent project and is not affiliated with,
+endorsed by, or sponsored by arXiv or Cornell University.
