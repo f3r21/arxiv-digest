@@ -4,6 +4,7 @@ Double opt-in: POST /subscribe -> email con token -> GET /confirm activa.
 Edit profile: GET/POST /manage?token=...
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -14,7 +15,9 @@ from pathlib import Path
 from typing import Annotated, AsyncIterator
 from urllib.parse import quote
 
-from email_validator import EmailNotValidError, validate_email
+import dns.exception
+import dns.resolver
+from email_validator import EmailNotValidError, caching_resolver, validate_email
 from fastapi import BackgroundTasks, FastAPI, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -43,6 +46,11 @@ SUBSCRIBE_RATE_PER_DAY = int(os.environ.get("SUBSCRIBE_RATE_PER_DAY", "5"))
 # Confirmation emails per UTC day across all recipients. Resend's free tier
 # allows 100 emails/day shared with the digest, so keep this well below it.
 CONFIRM_DAILY_CAP = int(os.environ.get("CONFIRM_DAILY_CAP", "20"))
+try:
+    from disposable_email_domains import blocklist as _DISPOSABLE_PKG_BLOCKLIST
+except ImportError:
+    _DISPOSABLE_PKG_BLOCKLIST = frozenset()
+
 DISPOSABLE_BLOCKLIST = {
     d.strip().lower()
     for d in os.environ.get("DISPOSABLE_DOMAIN_BLOCKLIST", "").split(",")
@@ -52,6 +60,18 @@ MAX_KEYWORDS = 30
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 STATIC_DIR = Path(__file__).parent / "static"
+
+
+def _compute_static_version(static_dir: Path) -> str:
+    h = hashlib.sha256()
+    for name in ("app.css", "app.js"):
+        p = static_dir / name
+        if p.exists():
+            h.update(p.read_bytes())
+    return h.hexdigest()[:12]
+
+
+STATIC_VERSION = _compute_static_version(STATIC_DIR)
 DATA_DIR = Path("/app/data")
 PUBLIC_PREVIEW_PATH = DATA_DIR / "public_digest_preview.json"
 PREVIEW_CACHE_TTL_S = 300  # 5 min
@@ -98,6 +118,7 @@ def _wants_html(request: Request) -> bool:
 async def _rate_limit_handler(request: Request, exc: RateLimitExceeded) -> Response:
     if _wants_html(request):
         return templates.TemplateResponse(
+            request,
             "form.html",
             _common_ctx(
                 request,
@@ -110,6 +131,7 @@ async def _rate_limit_handler(request: Request, exc: RateLimitExceeded) -> Respo
                     "Too many attempts from this address. Wait a bit and try again "
                     "— confirmation links already sent remain valid for 48 hours."
                 ),
+                form_token=tokens.make_form_token(),
             ),
             status_code=429,
         )
@@ -181,6 +203,7 @@ def _common_ctx(request: Request, **extra) -> dict:
         "today_label": _today_label(),
         "canonical_url": canonical_url,
         "public_base_url": PUBLIC_BASE_URL,
+        "static_version": STATIC_VERSION,
         **extra,
     }
 
@@ -245,6 +268,7 @@ def presets_json() -> list[dict]:
 @app.get("/", response_class=HTMLResponse)
 def form_page(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(
+        request,
         "form.html",
         _common_ctx(
             request,
@@ -254,13 +278,14 @@ def form_page(request: Request) -> HTMLResponse:
             keywords_str="",
             max_papers=4,
             form_error=None,
+            form_token=tokens.make_form_token(),
         ),
     )
 
 
 @app.get("/subscribe/sent", response_class=HTMLResponse)
 def subscribe_sent_page(request: Request) -> HTMLResponse:
-    return templates.TemplateResponse("subscribe_sent.html", _common_ctx(request))
+    return templates.TemplateResponse(request, "subscribe_sent.html", _common_ctx(request))
 
 
 # === Preview pipeline ===
@@ -322,6 +347,7 @@ def _load_preview() -> dict:
 @app.get("/preview", response_class=HTMLResponse)
 def preview_page(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(
+        request,
         "_digest_preview.html",
         _common_ctx(request, preview=_load_preview(), standalone=True),
     )
@@ -336,21 +362,55 @@ def _parse_keywords(raw: str) -> list[str]:
     return [k.strip() for k in raw.split(",") if k.strip()][:MAX_KEYWORDS]
 
 
+_dns_resolver = None
+
+
+def _get_dns_resolver():
+    global _dns_resolver
+    if _dns_resolver is None:
+        _dns_resolver = caching_resolver(timeout=5)
+    return _dns_resolver
+
+
 def _validate_email_address(raw_email: str) -> tuple[str | None, tuple[str, str, str] | None]:
     """Validate and normalize email; returns (email_norm, None) or (None, (code, detail, html_msg))."""
+    check_deliverability = os.environ.get("EMAIL_CHECK_DELIVERABILITY", "1") == "1"
+    test_env = os.environ.get("EMAIL_TEST_ENV", "0") == "1"
     try:
-        info = validate_email(
-            raw_email, check_deliverability=False, test_environment=True
-        )
+        kwargs: dict = {
+            "check_deliverability": check_deliverability,
+            "test_environment": test_env,
+        }
+        if check_deliverability:
+            kwargs["dns_resolver"] = _get_dns_resolver()
+        info = validate_email(raw_email, **kwargs)
+    except (dns.exception.Timeout, dns.resolver.NoNameservers) as exc:
+        logger.warning("WARN: transient DNS error during email validation (%s); allowing signup", type(exc).__name__)
+        try:
+            info = validate_email(
+                raw_email, check_deliverability=False, test_environment=test_env
+            )
+        except EmailNotValidError as syntax_exc:
+            return None, (
+                "invalid_email",
+                f"email invalido: {syntax_exc}",
+                "That doesn't look like a valid email address. Check for typos and try again.",
+            )
     except EmailNotValidError as exc:
         return None, (
             "invalid_email",
             f"email invalido: {exc}",
             "That doesn't look like a valid email address. Check for typos and try again.",
         )
+
     normalized = info.normalized.lower()
     domain = normalized.rsplit("@", 1)[-1]
-    if domain in DISPOSABLE_BLOCKLIST:
+    if check_deliverability and getattr(info, "mx", None) is None:
+        logger.warning(
+            "WARN: email MX check inconclusive for domain=%s; allowing signup",
+            domain,
+        )
+    if domain in DISPOSABLE_BLOCKLIST or domain in _DISPOSABLE_PKG_BLOCKLIST:
         return None, (
             "disposable_domain",
             "dominio no permitido",
@@ -372,6 +432,7 @@ def _subscribe_error_response(
 ) -> Response:
     if _wants_html(request):
         return templates.TemplateResponse(
+            request,
             "form.html",
             _common_ctx(
                 request,
@@ -381,6 +442,7 @@ def _subscribe_error_response(
                 keywords_str=keywords,
                 max_papers=max_papers,
                 form_error=form_error,
+                form_token=tokens.make_form_token(),
             ),
             status_code=400,
         )
@@ -425,17 +487,63 @@ def _subscribe_rate_limits() -> str:
     return f"{SUBSCRIBE_RATE_PER_HOUR}/hour;{SUBSCRIBE_RATE_PER_DAY}/day"
 
 
+def _subscribe_fake_success(request: Request, email: str) -> Response:
+    """Return normal-looking success response without sending email or writing DB."""
+    if _wants_html(request):
+        return RedirectResponse("/subscribe/sent", status_code=303)
+    return JSONResponse(
+        {"status": "pending_confirmation", "email": email.strip().lower()},
+        status_code=202,
+    )
+
+
 @app.post("/subscribe")
 @limiter.limit(_subscribe_rate_limits)
-async def subscribe(
+def subscribe(
     request: Request,
     background_tasks: BackgroundTasks,
     email: Annotated[str, Form()],
     categories: Annotated[list[str], Form()] = [],
     keywords: Annotated[str, Form()] = "",
     max_papers: Annotated[int, Form()] = 15,
+    website: Annotated[str, Form()] = "",
+    form_token: Annotated[str, Form()] = "",
 ) -> Response:
     valid_cats = cats.validate_codes(categories)
+    if website.strip():
+        logger.warning("WARN: subscribe honeypot triggered")
+        return _subscribe_fake_success(request, email)
+
+    if os.environ.get("REQUIRE_FORM_TOKEN", "1") == "1":
+        max_age = int(os.environ.get("BOT_MAX_FORM_AGE_SECONDS", "7200"))
+        min_submit = float(os.environ.get("BOT_MIN_SUBMIT_SECONDS", "2"))
+        status, age = tokens.read_form_token_age(form_token, max_age=max_age)
+        if status == "invalid":
+            logger.warning("WARN: subscribe invalid form_token")
+            return _subscribe_fake_success(request, email)
+        if status == "expired":
+            return _subscribe_error_response(
+                request,
+                error_code="form_expired",
+                detail="form expired",
+                form_error="This form expired — please submit again.",
+                email=email,
+                valid_cats=valid_cats,
+                keywords=keywords,
+                max_papers=max_papers,
+            )
+        if age is not None and age < min_submit:
+            return _subscribe_error_response(
+                request,
+                error_code="submitted_too_fast",
+                detail="submitted too fast",
+                form_error="Please wait a moment and submit again.",
+                email=email,
+                valid_cats=valid_cats,
+                keywords=keywords,
+                max_papers=max_papers,
+            )
+
     email_norm, email_err = _validate_email_address(email)
     if email_err is not None:
         error_code, detail, form_error = email_err
@@ -510,6 +618,7 @@ def confirm(request: Request, token: Annotated[str, Query()]) -> HTMLResponse:
     email = tokens.read_confirm_token(token)
     if not email:
         return templates.TemplateResponse(
+            request,
             "confirm_expired.html",
             _common_ctx(request),
             status_code=400,
@@ -517,6 +626,7 @@ def confirm(request: Request, token: Annotated[str, Query()]) -> HTMLResponse:
     pending = db.pop_pending(tokens.hash_token(token))
     if pending is None:
         return templates.TemplateResponse(
+            request,
             "confirm_expired.html",
             _common_ctx(request),
             status_code=400,
@@ -533,6 +643,7 @@ def confirm(request: Request, token: Annotated[str, Query()]) -> HTMLResponse:
     manage_url = f"{PUBLIC_BASE_URL}/manage?token={tokens.make_manage_token(sub_id)}"
     subscriber = db.get_subscriber_by_id(sub_id)
     return templates.TemplateResponse(
+        request,
         "confirm_ok.html",
         _common_ctx(
             request,
@@ -587,11 +698,13 @@ def unsubscribe_get(
     sub = db.get_subscriber_by_id(sub_id) if sub_id is not None else None
     if sub is None:
         return templates.TemplateResponse(
+            request,
             "confirm_expired.html",
             _common_ctx(request),
             status_code=400,
         )
     return templates.TemplateResponse(
+        request,
         "unsubscribe_confirm.html",
         _common_ctx(
             request,
@@ -615,13 +728,14 @@ def unsubscribe_post(
     sub_id = tokens.read_unsubscribe_token(token)
     if sub_id is None or not db.purge_subscriber(sub_id):
         return templates.TemplateResponse(
+            request,
             "confirm_expired.html",
             _common_ctx(request),
             status_code=400,
         )
     logger.info("RESULT: unsubscribed and purged id=%d", sub_id)
     return templates.TemplateResponse(
-        "unsubscribed.html", _common_ctx(request)
+        request, "unsubscribed.html", _common_ctx(request)
     )
 
 
@@ -635,6 +749,7 @@ def manage_get(
     sub_id = tokens.read_manage_token(token)
     if sub_id is None:
         return templates.TemplateResponse(
+            request,
             "confirm_expired.html",
             _common_ctx(request),
             status_code=400,
@@ -642,12 +757,14 @@ def manage_get(
     sub = db.get_subscriber_by_id(sub_id)
     if sub is None:  # purged after the link was issued
         return templates.TemplateResponse(
+            request,
             "confirm_expired.html",
             _common_ctx(request),
             status_code=400,
         )
     unsub_token = tokens.make_unsubscribe_token(sub_id)
     return templates.TemplateResponse(
+        request,
         "manage.html",
         _common_ctx(
             request,
@@ -665,7 +782,7 @@ def manage_get(
 
 
 @app.post("/manage", response_class=HTMLResponse)
-async def manage_post(
+def manage_post(
     request: Request,
     token: Annotated[str, Query()],
     categories: Annotated[list[str], Form()] = [],
@@ -675,6 +792,7 @@ async def manage_post(
     sub_id = tokens.read_manage_token(token)
     if sub_id is None:
         return templates.TemplateResponse(
+            request,
             "confirm_expired.html",
             _common_ctx(request),
             status_code=400,
@@ -682,6 +800,7 @@ async def manage_post(
     sub = db.get_subscriber_by_id(sub_id)
     if sub is None:
         return templates.TemplateResponse(
+            request,
             "confirm_expired.html",
             _common_ctx(request),
             status_code=400,
@@ -696,6 +815,7 @@ async def manage_post(
         )
         unsub_token = tokens.make_unsubscribe_token(sub_id)
         return templates.TemplateResponse(
+            request,
             "manage.html",
             _common_ctx(
                 request,
@@ -715,6 +835,7 @@ async def manage_post(
     updated = db.update_subscription_for(sub_id, valid_cats, kws, max_p)
     if not updated:
         return templates.TemplateResponse(
+            request,
             "confirm_expired.html",
             _common_ctx(request),
             status_code=400,
@@ -732,12 +853,12 @@ async def manage_post(
 
 @app.get("/privacy", response_class=HTMLResponse)
 def privacy_page(request: Request) -> HTMLResponse:
-    return templates.TemplateResponse("privacy.html", _common_ctx(request))
+    return templates.TemplateResponse(request, "privacy.html", _common_ctx(request))
 
 
 @app.get("/terms", response_class=HTMLResponse)
 def terms_page(request: Request) -> HTMLResponse:
-    return templates.TemplateResponse("terms.html", _common_ctx(request))
+    return templates.TemplateResponse(request, "terms.html", _common_ctx(request))
 
 
 # === Admin debug ===
@@ -770,6 +891,7 @@ def archive_index(request: Request) -> HTMLResponse:
             {"code": code, "name": entry["name"], "count": n}
         )
     return templates.TemplateResponse(
+        request,
         "archive_index.html",
         _common_ctx(request, grouped_archive=grouped, total_categories=len(cats_with_counts)),
     )
@@ -784,6 +906,7 @@ def archive_category(request: Request, category: str) -> HTMLResponse:
     if not dates:
         # Categoria valida pero sin archive (aun)
         return templates.TemplateResponse(
+            request,
             "archive_category.html",
             _common_ctx(
                 request,
@@ -808,6 +931,7 @@ def archive_category(request: Request, category: str) -> HTMLResponse:
             }
         )
     return templates.TemplateResponse(
+        request,
         "archive_category.html",
         _common_ctx(
             request,
@@ -883,6 +1007,7 @@ def archive_edition(
     if ed is None:
         raise HTTPException(status_code=404, detail="edition not found")
     return templates.TemplateResponse(
+        request,
         "archive_edition.html",
         _common_ctx(
             request,

@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import os
+import time
 
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
@@ -11,10 +12,12 @@ if not SECRET:
     raise RuntimeError("SUBSCRIPTIONS_SECRET no esta seteado")
 
 CONFIRM_TTL_HOURS = int(os.environ.get("CONFIRM_TTL_HOURS", "48"))
+MANAGE_TTL_DAYS = int(os.environ.get("MANAGE_TTL_DAYS", "30"))
 
 _confirm = URLSafeTimedSerializer(SECRET, salt="confirm")
 _unsub = URLSafeTimedSerializer(SECRET, salt="unsubscribe")
 _manage = URLSafeTimedSerializer(SECRET, salt="manage")
+_form = URLSafeTimedSerializer(SECRET, salt="form-render")
 # Local to this service: only the confirmation email carries it and only
 # /not-me reads it. Not shared with digest/listener.
 _not_me = URLSafeTimedSerializer(SECRET, salt="not-me")
@@ -74,6 +77,25 @@ def make_manage_token(subscriber_id: int) -> str:
 
 def read_manage_token(token: str) -> int | None:
     try:
-        return int(_manage.loads(token))
+        return int(_manage.loads(token, max_age=MANAGE_TTL_DAYS * 86400))
     except (BadSignature, ValueError, TypeError):
         return None
+
+
+def make_form_token() -> str:
+    """Issue a signed timestamp token for anti-bot form-render age checks."""
+    return _form.dumps("ok")
+
+
+def read_form_token_age(token: str, max_age: int) -> tuple[str, float | None]:
+    """Validate form-render token and return (status, age_seconds)."""
+    if not token:
+        return ("invalid", None)
+    try:
+        _, issued_at = _form.loads(token, max_age=max_age, return_timestamp=True)
+    except SignatureExpired:
+        return ("expired", None)
+    except BadSignature:
+        return ("invalid", None)
+    age_seconds = max(0.0, time.time() - issued_at.timestamp())
+    return ("ok", age_seconds)

@@ -14,6 +14,9 @@ os.environ.setdefault("CONFIRM_TTL_HOURS", "48")
 # misma "hora" del limiter en memoria.
 os.environ.setdefault("SUBSCRIBE_RATE_PER_HOUR", "10000")
 os.environ.setdefault("SUBSCRIBE_RATE_PER_DAY", "10000")
+os.environ.setdefault("EMAIL_CHECK_DELIVERABILITY", "0")
+os.environ.setdefault("EMAIL_TEST_ENV", "1")
+os.environ.setdefault("REQUIRE_FORM_TOKEN", "0")
 
 # Permitir imports de los modulos del servicio
 ROOT = Path(__file__).resolve().parent.parent

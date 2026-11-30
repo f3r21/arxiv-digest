@@ -1456,3 +1456,13 @@
   body.cap-inline-on .cap-inline { display: flex; }
   body.cap-inline-on .cap-advanced { display: none; }
 
+  /* --- Honeypot field (visually hidden off-screen) --- */
+  .hp-field {
+    position: absolute;
+    left: -10000px;
+    top: auto;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+

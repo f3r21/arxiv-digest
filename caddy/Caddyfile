@@ -8,7 +8,17 @@
 # puertos 80 y 443 abiertos, ADMIN_EMAIL valido.
 
 {$SUBSCRIPTIONS_DOMAIN} {
-	encode gzip
+	encode zstd gzip
+
+	request_body {
+		max_size 64KB
+	}
+
+	@versioned_static {
+		path /static/*
+		query v=*
+	}
+	header @versioned_static Cache-Control "public, max-age=31536000, immutable"
 
 	reverse_proxy subscriptions:8000 {
 		header_up X-Forwarded-Proto {scheme}
@@ -16,18 +26,15 @@
 	}
 
 	header {
-		# HSTS: forzar HTTPS 1 ano. Preload + includeSubDomains para
-		# que browsers nunca lo reviertan a HTTP.
-		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		# HSTS: forzar HTTPS 1 ano con includeSubDomains.
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "strict-origin-when-cross-origin"
 		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=()"
 		# CSP: solo same-origin para todo salvo imagenes (que pueden venir
-		# de arxiv.org si en el futuro embebemos thumbnails). 'unsafe-inline'
-		# para style/script porque la landing usa inline styles del Claude
-		# Design handoff. Iteracion futura: extraer a externals + drop unsafe.
-		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://api.github.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+		# de arxiv.org si en el futuro embebemos thumbnails).
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https://api.github.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 		# Cross-Origin headers: bloquear sharing al iframe externo
 		Cross-Origin-Opener-Policy "same-origin"
 		Cross-Origin-Resource-Policy "same-site"
