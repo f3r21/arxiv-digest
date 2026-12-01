@@ -11,6 +11,7 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
 
 logger = logging.getLogger("subscriptions")
 
@@ -111,3 +112,94 @@ def iter_all_editions() -> Iterator[tuple[str, str]]:
     for cat, _ in list_categories():
         for date_str in list_editions(cat):
             yield cat, date_str
+
+
+def build_sitemap_xml(base_url: str) -> str:
+    """Build XML sitemap for static pages and all archived editions."""
+    base = base_url.rstrip("/")
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+        (
+            f"  <url><loc>{xml_escape(base)}/</loc>"
+            "<changefreq>daily</changefreq><priority>1.0</priority></url>"
+        ),
+        (
+            f"  <url><loc>{xml_escape(base)}/privacy</loc>"
+            "<changefreq>monthly</changefreq><priority>0.3</priority></url>"
+        ),
+        (
+            f"  <url><loc>{xml_escape(base)}/terms</loc>"
+            "<changefreq>monthly</changefreq><priority>0.3</priority></url>"
+        ),
+        (
+            f"  <url><loc>{xml_escape(base)}/archive</loc>"
+            "<changefreq>daily</changefreq><priority>0.8</priority></url>"
+        ),
+    ]
+    for category, _n in list_categories():
+        lines.append(
+            f"  <url><loc>{xml_escape(base)}/archive/{xml_escape(category)}</loc>"
+            "<changefreq>daily</changefreq><priority>0.7</priority></url>"
+        )
+    for category, date_str in iter_all_editions():
+        loc = xml_escape(edition_url(base, category, date_str))
+        lines.append(
+            f"  <url><loc>{loc}</loc>"
+            "<changefreq>monthly</changefreq><priority>0.5</priority></url>"
+        )
+    lines.append("</urlset>")
+    return "\n".join(lines) + "\n"
+
+
+def build_atom_feed_xml(
+    base_url: str, category: str, category_name: str, limit: int = 20
+) -> str:
+    """Build an RFC 4287 Atom feed for the latest editions of a category."""
+    base = base_url.rstrip("/")
+    dates = list_editions(category, limit=limit)
+    entries: list[str] = []
+    for d in dates:
+        ed = load_edition(category, d)
+        if ed is None:
+            continue
+        title = xml_escape(f"The Daily Abstract — {category} — {d}")
+        permalink = xml_escape(edition_url(base, category, d))
+        summary_lines = [
+            f"<p>{len(ed.papers)} papers in {xml_escape(category)} for {xml_escape(d)}.</p><ol>"
+        ]
+        for p in ed.papers[:10]:
+            t = xml_escape(str(p.get("title") or ""))
+            arxiv_id = xml_escape(str(p.get("arxiv_id") or ""))
+            summary_lines.append(
+                f'<li>{t} — <a href="https://arxiv.org/abs/{arxiv_id}">arxiv:{arxiv_id}</a></li>'
+            )
+        summary_lines.append("</ol>")
+        summary = "".join(summary_lines).replace("]]>", "]]&gt;")
+        updated = xml_escape(ed.generated_at or f"{d}T00:00:00Z")
+        entries.append(
+            f"<entry>\n"
+            f"  <title>{title}</title>\n"
+            f'  <link href="{permalink}"/>\n'
+            f"  <id>{permalink}</id>\n"
+            f"  <updated>{updated}</updated>\n"
+            f'  <summary type="html"><![CDATA[{summary}]]></summary>\n'
+            f"</entry>"
+        )
+    feed_updated = xml_escape(f"{dates[0]}T00:00:00Z" if dates else "1970-01-01T00:00:00Z")
+    feed_title = xml_escape(f"The Daily Abstract — {category_name} ({category})")
+    cat_esc = xml_escape(category)
+    self_esc = xml_escape(feed_url(base, category))
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<feed xmlns="http://www.w3.org/2005/Atom">\n'
+        f"  <title>{feed_title}</title>\n"
+        "  <author><name>The Daily Abstract</name></author>\n"
+        f'  <link href="{xml_escape(base)}/archive/{cat_esc}"/>\n'
+        f'  <link rel="self" href="{self_esc}"/>\n'
+        f"  <id>{xml_escape(base)}/archive/{cat_esc}</id>\n"
+        f"  <updated>{feed_updated}</updated>\n"
+        f"  <subtitle>Daily archive of new arXiv papers in {cat_esc}.</subtitle>\n"
+        + "\n".join(entries)
+        + "\n</feed>\n"
+    )

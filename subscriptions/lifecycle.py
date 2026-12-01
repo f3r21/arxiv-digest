@@ -278,6 +278,9 @@ class SubscriptionLifecycle:
         pending = self._store.pop_pending(self._tokens.hash_token(token))
         if pending is None:
             return ConfirmResult(status="invalid_or_expired")
+        pending_email = str(pending.get("email") or "").strip().lower()
+        if pending_email != email.strip().lower():
+            return ConfirmResult(status="invalid_or_expired")
         payload = pending["payload"]
         sub_id = self._store.insert_subscriber(
             email=email,

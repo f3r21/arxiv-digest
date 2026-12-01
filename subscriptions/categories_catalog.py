@@ -8,10 +8,11 @@ CATALOG_PATH = Path(__file__).parent / "arxiv_categories.json"
 
 _catalog: list[dict[str, str]] = []
 _codes: set[str] = set()
+_by_code: dict[str, dict[str, str]] = {}
 
 
 def load() -> list[dict[str, str]]:
-    global _catalog, _codes
+    global _catalog, _codes, _by_code
     if _catalog:
         return _catalog
     raw = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
@@ -20,7 +21,21 @@ def load() -> list[dict[str, str]]:
         for e in raw
     ]
     _codes = {e["code"] for e in _catalog}
+    _by_code = {e["code"]: e for e in _catalog}
     return _catalog
+
+
+def lookup_by_code() -> dict[str, dict[str, str]]:
+    """Return a mapping of category code -> catalog entry."""
+    if not _by_code:
+        load()
+    return _by_code
+
+
+def name_for(code: str) -> str:
+    """Return human-readable category name, falling back to code."""
+    entry = lookup_by_code().get(code)
+    return entry["name"] if entry else code
 
 
 def grouped() -> OrderedDict[str, list[dict[str, str]]]:

@@ -127,3 +127,15 @@ def test_archive_repo_blocks_path_traversal(tmp_path, monkeypatch):
     assert archive_repo.list_editions("../../etc") == []
     assert archive_repo.load_edition("../cs.AI", "2026-11-30") is None
     assert archive_repo.load_edition("cs.AI", "2026-11-30") is not None
+
+
+def test_confirm_rejects_mismatched_pending_email():
+    sent: list[tuple[str, str, list[str]]] = []
+    lc = _make_lifecycle(sent)
+    token = tokens.make_confirm_token("alice@example.com")
+    db.store_pending(tokens.hash_token(token), "other@example.com", {"categories": ["cs.DC"]})
+
+    res = lc.confirm_subscription(token)
+    assert res.status == "invalid_or_expired"
+    assert db.find_by_email("alice@example.com") is None
+    assert db.find_by_email("other@example.com") is None

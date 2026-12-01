@@ -176,9 +176,10 @@ def insert_subscriber(
     max_papers: int,
     source: str = "web",
 ) -> int:
+    """Upsert an active subscriber by email, resetting confirmed_at and returning id."""
     email_norm = email.strip().lower()
     with _conn() as c:
-        cur = c.execute(
+        row = c.execute(
             """
             INSERT INTO subscribers
                 (email, categories_json, keywords_json, max_papers, source)
@@ -189,6 +190,7 @@ def insert_subscriber(
                 max_papers      = excluded.max_papers,
                 confirmed_at    = CURRENT_TIMESTAMP,
                 unsubscribed_at = NULL
+            RETURNING id
             """,
             (
                 email_norm,
@@ -197,11 +199,6 @@ def insert_subscriber(
                 int(max_papers),
                 source,
             ),
-        )
-        if cur.lastrowid:
-            return int(cur.lastrowid)
-        row = c.execute(
-            "SELECT id FROM subscribers WHERE email = ?", (email_norm,)
         ).fetchone()
         return int(row["id"])
 

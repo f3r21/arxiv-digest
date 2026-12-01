@@ -14,7 +14,6 @@ def client(monkeypatch):
         sent.append({"to": to_addr, "token": token, "cats": categories})
 
     monkeypatch.setattr(main.email_outbound, "send_confirmation", fake_send)
-    main.sent_log = sent
     return TestClient(main.app), sent
 
 
