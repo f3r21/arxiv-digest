@@ -22,6 +22,7 @@ import db
 import dns.exception
 import dns.resolver
 import email_outbound
+import lifecycle
 import tokens
 from disposable_email_domains import blocklist as _DISPOSABLE_PKG_BLOCKLIST
 from email_validator import EmailNotValidError, caching_resolver, validate_email
@@ -264,11 +265,11 @@ def sitemap_xml() -> Response:
             f"  <url><loc>{base}/archive/{category}</loc>"
             "<changefreq>daily</changefreq><priority>0.7</priority></url>"
         )
-        for date_str in archive_repo.list_editions(category):
-            lines.append(
-                f"  <url><loc>{base}/archive/{category}/{date_str}</loc>"
-                "<changefreq>monthly</changefreq><priority>0.5</priority></url>"
-            )
+    for category, date_str in archive_repo.iter_all_editions():
+        lines.append(
+            f"  <url><loc>{archive_repo.edition_url(base, category, date_str)}</loc>"
+            "<changefreq>monthly</changefreq><priority>0.5</priority></url>"
+        )
     lines.append("</urlset>")
     return Response(content="\n".join(lines) + "\n", media_type="application/xml")
 
@@ -384,9 +385,19 @@ def preview_page(request: Request) -> HTMLResponse:
 
 
 def _parse_keywords(raw: str) -> list[str]:
-    if not raw:
-        return []
-    return [k.strip() for k in raw.split(",") if k.strip()][:MAX_KEYWORDS]
+    return lifecycle.parse_keywords(raw)
+
+
+def _lifecycle() -> lifecycle.SubscriptionLifecycle:
+    return lifecycle.SubscriptionLifecycle(
+        store=db,
+        token_codec=tokens,
+        category_validator=cats.validate_codes,
+        send_confirmation_fn=email_outbound.send_confirmation,
+        confirm_daily_cap=CONFIRM_DAILY_CAP,
+        confirm_ttl_hours=tokens.CONFIRM_TTL_HOURS,
+        public_base_url=PUBLIC_BASE_URL,
+    )
 
 
 _dns_resolver = None
@@ -488,31 +499,8 @@ def _subscribe_error_response(
 def _send_confirmation_email(
     email_norm: str, payload: dict, categories: list[str], send_id: int
 ) -> None:
-    """Background half of /subscribe: store the pending row and send the email.
-
-    Runs after the response has gone out, so SMTP latency or failure never
-    shows in the response. On failure the pending row is deleted and the
-    budget slot is given back so the visitor can retry.
-    """
-    token_hash: str | None = None
-    try:
-        token = tokens.make_confirm_token(email_norm)
-        h = tokens.hash_token(token)
-        db.store_pending(h, email_norm, payload)
-        token_hash = h
-        email_outbound.send_confirmation(email_norm, token, categories)
-    except Exception as exc:
-        if token_hash is not None:
-            try:
-                db.delete_pending_by_hash(token_hash)
-            except Exception as cleanup_exc:
-                logger.warning("WARN: pending confirmation cleanup failed: %s", cleanup_exc)
-        try:
-            db.release_confirmation_send(send_id)
-        except Exception as release_exc:
-            logger.warning("WARN: confirmation send release failed: %s", release_exc)
-        reason = str(exc).replace(email_norm, "<redacted>")
-        logger.error("ERROR: confirmation email send failed: %s", reason)
+    """Background half of /subscribe: store the pending row and send the email."""
+    _lifecycle().deliver_confirmation(email_norm, payload, categories, send_id)
 
 
 def _subscribe_rate_limits() -> str:
@@ -591,51 +579,38 @@ def subscribe(
             max_papers=max_papers,
         )
 
-    if not valid_cats:
+    lc = _lifecycle()
+    prefs = lc.validate(categories, keywords, max_papers, for_manage=False)
+    if isinstance(prefs, lifecycle.PreferenceError):
         return _subscribe_error_response(
             request,
-            error_code="no_categories",
-            detail="elige al menos una categoria valida",
-            form_error="Pick at least one arXiv category so we know what to send you.",
+            error_code=prefs.error_code,
+            detail=prefs.detail,
+            form_error=prefs.form_error,
             email=email,
-            valid_cats=valid_cats,
+            valid_cats=prefs.valid_categories,
             keywords=keywords,
             max_papers=max_papers,
         )
-    if len(valid_cats) > 20:
-        return _subscribe_error_response(
-            request,
-            error_code="too_many_categories",
-            detail="maximo 20 categorias",
-            form_error=f"Choose up to 20 categories (you have {len(valid_cats)} selected).",
-            email=email,
-            valid_cats=valid_cats,
-            keywords=keywords,
-            max_papers=max_papers,
-        )
-    kws = _parse_keywords(keywords)
-    max_p = max(1, min(int(max_papers), 30))
 
-    payload = {
-        "categories": valid_cats,
-        "keywords": kws,
-        "max_papers": max_p,
-    }
     # Blocked and allowed requests do the same work before responding (prune,
     # reserve) and return the same body; the send itself happens after the
     # response. Neither the body nor the latency reveals a capped or
     # suppressed address.
-    db.prune_expired_pending(tokens.CONFIRM_TTL_HOURS)
-    decision = db.reserve_confirmation_send(
-        tokens.email_hmac(email_norm), daily_cap=CONFIRM_DAILY_CAP
-    )
-    if decision.allowed:
+    prepared = lc.prepare_subscription(email_norm, prefs)
+    if prepared.decision.allowed:
         background_tasks.add_task(
-            _send_confirmation_email, email_norm, payload, valid_cats, decision.send_id
+            _send_confirmation_email,
+            email_norm,
+            prepared.payload,
+            prepared.valid_categories,
+            prepared.decision.send_id,
         )
     else:
         # The log omits the address on purpose.
-        logger.warning("WARN: confirmation email skipped; reason=%s", decision.reason)
+        logger.warning(
+            "WARN: confirmation email skipped; reason=%s", prepared.decision.reason
+        )
 
     if _wants_html(request):
         return RedirectResponse("/subscribe/sent", status_code=303)
@@ -648,42 +623,23 @@ def subscribe(
 
 @app.get("/confirm", response_class=HTMLResponse)
 def confirm(request: Request, token: Annotated[str, Query()]) -> HTMLResponse:
-    email = tokens.read_confirm_token(token)
-    if not email:
+    res = _lifecycle().confirm_subscription(token)
+    if res.status != "ok" or res.subscriber is None:
         return templates.TemplateResponse(
             request,
             "confirm_expired.html",
             _common_ctx(request),
             status_code=400,
         )
-    pending = db.pop_pending(tokens.hash_token(token))
-    if pending is None:
-        return templates.TemplateResponse(
-            request,
-            "confirm_expired.html",
-            _common_ctx(request),
-            status_code=400,
-        )
-    payload = pending["payload"]
-    sub_id = db.insert_subscriber(
-        email=email,
-        categories=list(payload.get("categories") or []),
-        keywords=list(payload.get("keywords") or []),
-        max_papers=int(payload.get("max_papers") or 15),
-        source="web",
-    )
-    logger.info("RESULT: confirm OK id=%d", sub_id)
-    manage_url = f"{PUBLIC_BASE_URL}/manage?token={tokens.make_manage_token(sub_id)}"
-    subscriber = db.get_subscriber_by_id(sub_id)
     return templates.TemplateResponse(
         request,
         "confirm_ok.html",
         _common_ctx(
             request,
-            email=email,
-            categories=payload.get("categories") or [],
-            subscriber=subscriber,
-            manage_url=manage_url,
+            email=res.subscriber.email,
+            categories=res.subscriber.categories,
+            subscriber=res.subscriber,
+            manage_url=res.manage_url,
         ),
     )
 
@@ -694,7 +650,7 @@ def confirm(request: Request, token: Annotated[str, Query()]) -> HTMLResponse:
 @app.get("/not-me", response_class=HTMLResponse)
 def not_me_get(request: Request, token: Annotated[str, Query()]) -> HTMLResponse:
     """Ask before acting: mail scanners prefetch GET links."""
-    if tokens.read_not_me_token(token) is None:
+    if not _lifecycle().verify_not_me(token):
         return templates.TemplateResponse(
             request, "not_me.html", _common_ctx(request, state="invalid"), status_code=400
         )
@@ -705,14 +661,11 @@ def not_me_get(request: Request, token: Annotated[str, Query()]) -> HTMLResponse
 
 @app.post("/not-me", response_class=HTMLResponse)
 def not_me_post(request: Request, token: Annotated[str, Form()]) -> HTMLResponse:
-    email = tokens.read_not_me_token(token)
-    if email is None:
+    res = _lifecycle().suppress_not_me(token)
+    if res.status != "suppressed":
         return templates.TemplateResponse(
             request, "not_me.html", _common_ctx(request, state="invalid"), status_code=400
         )
-    db.suppress_confirmations(tokens.email_hmac(email))
-    cancelled = db.delete_pending_for_email(email)
-    logger.info("RESULT: not-me suppression stored; pending cancelled=%d", cancelled)
     return templates.TemplateResponse(
         request, "not_me.html", _common_ctx(request, state="done")
     )
@@ -727,8 +680,7 @@ def unsubscribe_get(
 ) -> HTMLResponse:
     """Confirmation page only. GET must not unsubscribe: mail link scanners
     and prefetchers follow GET links, so the deletion waits for a POST."""
-    sub_id = tokens.read_unsubscribe_token(token)
-    sub = db.get_subscriber_by_id(sub_id) if sub_id is not None else None
+    sub = _lifecycle().get_unsubscribe_target(token)
     if sub is None:
         return templates.TemplateResponse(
             request,
@@ -751,22 +703,15 @@ def unsubscribe_get(
 def unsubscribe_post(
     request: Request, token: Annotated[str, Query()]
 ) -> HTMLResponse:
-    """Delete the subscriber and all their data.
-
-    Serves both the confirmation form and RFC 8058 one-click: the mailbox
-    provider POSTs the List-Unsubscribe URI (token in the query string) with
-    body `List-Unsubscribe=One-Click`. The body is not required, so the
-    browser form needs no extra fields.
-    """
-    sub_id = tokens.read_unsubscribe_token(token)
-    if sub_id is None or not db.purge_subscriber(sub_id):
+    """Delete the subscriber and all their data (form or RFC 8058 one-click)."""
+    res = _lifecycle().unsubscribe(token)
+    if res.status != "purged":
         return templates.TemplateResponse(
             request,
             "confirm_expired.html",
             _common_ctx(request),
             status_code=400,
         )
-    logger.info("RESULT: unsubscribed and purged id=%d", sub_id)
     return templates.TemplateResponse(
         request, "unsubscribed.html", _common_ctx(request)
     )
@@ -779,23 +724,15 @@ def unsubscribe_post(
 def manage_get(
     request: Request, token: Annotated[str, Query()], saved: int = 0
 ) -> HTMLResponse:
-    sub_id = tokens.read_manage_token(token)
-    if sub_id is None:
+    managed = _lifecycle().get_managed_subscriber(token)
+    if managed is None:
         return templates.TemplateResponse(
             request,
             "confirm_expired.html",
             _common_ctx(request),
             status_code=400,
         )
-    sub = db.get_subscriber_by_id(sub_id)
-    if sub is None:  # purged after the link was issued
-        return templates.TemplateResponse(
-            request,
-            "confirm_expired.html",
-            _common_ctx(request),
-            status_code=400,
-        )
-    unsub_token = tokens.make_unsubscribe_token(sub_id)
+    sub = managed.subscriber
     return templates.TemplateResponse(
         request,
         "manage.html",
@@ -808,7 +745,7 @@ def manage_get(
             form_error=None,
             grouped_categories=cats.grouped(),
             token=token,
-            unsubscribe_url=f"{PUBLIC_BASE_URL}/unsubscribe?token={unsub_token}",
+            unsubscribe_url=managed.unsubscribe_url,
             saved=bool(saved),
         ),
     )
@@ -822,62 +759,32 @@ def manage_post(
     keywords: Annotated[str, Form()] = "",
     max_papers: Annotated[int, Form()] = 15,
 ) -> HTMLResponse:
-    sub_id = tokens.read_manage_token(token)
-    if sub_id is None:
+    res = _lifecycle().update_preferences(token, categories, keywords, max_papers)
+    if res.status == "invalid_or_gone" or res.subscriber is None:
         return templates.TemplateResponse(
             request,
             "confirm_expired.html",
             _common_ctx(request),
             status_code=400,
         )
-    sub = db.get_subscriber_by_id(sub_id)
-    if sub is None:
-        return templates.TemplateResponse(
-            request,
-            "confirm_expired.html",
-            _common_ctx(request),
-            status_code=400,
-        )
-    valid_cats = cats.validate_codes(categories)
-    max_p = max(1, min(int(max_papers), 30))
-    if not valid_cats or len(valid_cats) > 20:
-        form_error = (
-            "Keep at least one arXiv category selected — "
-            "or use the unsubscribe link below to cancel."
-            if not valid_cats
-            else f"Choose up to 20 categories (you have {len(valid_cats)} selected)."
-        )
-        unsub_token = tokens.make_unsubscribe_token(sub_id)
+    if res.status == "invalid_preferences" and res.error is not None:
         return templates.TemplateResponse(
             request,
             "manage.html",
             _common_ctx(
                 request,
-                subscriber=sub,
-                selected_codes=set(valid_cats),
+                subscriber=res.subscriber,
+                selected_codes=set(res.error.valid_categories),
                 keywords_str=keywords,
-                max_papers_value=max_p,
-                form_error=form_error,
+                max_papers_value=res.error.max_papers,
+                form_error=res.error.form_error,
                 grouped_categories=cats.grouped(),
                 token=token,
-                unsubscribe_url=f"{PUBLIC_BASE_URL}/unsubscribe?token={unsub_token}",
+                unsubscribe_url=res.unsubscribe_url,
                 saved=False,
             ),
             status_code=400,
         )
-    kws = _parse_keywords(keywords)
-    updated = db.update_subscription_for(sub_id, valid_cats, kws, max_p)
-    if not updated:
-        return templates.TemplateResponse(
-            request,
-            "confirm_expired.html",
-            _common_ctx(request),
-            status_code=400,
-        )
-    logger.info(
-        "RESULT: manage update id=%d cats=%s kws=%s max=%d",
-        sub_id, valid_cats, kws, max_p,
-    )
     # Redirect via 303 a GET con saved=1 (PRG pattern)
     return RedirectResponse(url=f"/manage?token={token}&saved=1", status_code=303)
 

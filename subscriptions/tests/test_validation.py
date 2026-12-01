@@ -76,15 +76,19 @@ def test_subscribe_rejects_too_many_categories(client):
     assert "20 categorias" in r.json()["detail"]
 
 
-def test_subscribe_clamps_max_papers(client, monkeypatch):
-    c, _ = client
-    c.post(
+def test_subscribe_clamps_max_papers(client):
+    c, sent = client
+    r = c.post(
         "/subscribe",
         data={"email": "y@example.com", "categories": "cs.DC", "max_papers": 999},
     )
-    # Confirmamos via el token (mock)
-    # Aqui solo verificamos que el endpoint no rompio
-    # El clamp real se valida en otro test directamente sobre el handler
+    assert r.status_code == 202
+    assert len(sent) == 1
+    confirm = c.get(f"/confirm?token={sent[0]['token']}")
+    assert confirm.status_code == 200
+    sub = main.db.find_by_email("y@example.com")
+    assert sub is not None
+    assert sub.max_papers == 30
 
 
 def test_subscribe_invalid_email_400(client):

@@ -16,6 +16,7 @@ logger = logging.getLogger("subscriptions")
 
 ARCHIVE_DIR = Path("/app/data/archive")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+SAFE_CATEGORY_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,27 @@ class ArchiveEdition:
     issue: int
     generated_at: str
     papers: list[dict]
+
+
+def _resolve_category_dir(category: str) -> Path | None:
+    """Resolve ARCHIVE_DIR / category, rejecting traversal or invalid names."""
+    if not category or ".." in category or not SAFE_CATEGORY_RE.match(category):
+        return None
+    root = ARCHIVE_DIR.resolve()
+    cat_dir = (ARCHIVE_DIR / category).resolve()
+    if not cat_dir.is_relative_to(root):
+        return None
+    return cat_dir
+
+
+def edition_url(public_base_url: str, category: str, date_str: str) -> str:
+    """Canonical URL for a category archive edition."""
+    return f"{public_base_url.rstrip('/')}/archive/{category}/{date_str}"
+
+
+def feed_url(public_base_url: str, category: str) -> str:
+    """Canonical URL for a category Atom feed."""
+    return f"{public_base_url.rstrip('/')}/archive/{category}/feed.xml"
 
 
 def list_categories() -> list[tuple[str, int]]:
@@ -46,8 +68,8 @@ def list_categories() -> list[tuple[str, int]]:
 
 def list_editions(category: str, limit: int | None = None) -> list[str]:
     """Lista YYYY-MM-DD dates para una categoria, ordenada desc (mas reciente primero)."""
-    cat_dir = ARCHIVE_DIR / category
-    if not cat_dir.is_dir():
+    cat_dir = _resolve_category_dir(category)
+    if cat_dir is None or not cat_dir.is_dir():
         return []
     dates = []
     for f in cat_dir.glob("*.json"):
@@ -61,10 +83,13 @@ def list_editions(category: str, limit: int | None = None) -> list[str]:
 
 
 def load_edition(category: str, date_str: str) -> ArchiveEdition | None:
-    """Lee la edicion (category, date). None si no existe o corrupta."""
+    """Lee la edicion (category, date). None si no existe, invalida o corrupta."""
     if not DATE_RE.match(date_str):
         return None
-    path = ARCHIVE_DIR / category / f"{date_str}.json"
+    cat_dir = _resolve_category_dir(category)
+    if cat_dir is None:
+        return None
+    path = cat_dir / f"{date_str}.json"
     if not path.is_file():
         return None
     try:
