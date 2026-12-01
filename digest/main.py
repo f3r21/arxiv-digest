@@ -32,7 +32,7 @@ from subscriber_repo import (
     prune_seen_older_than,
     record_delivery,
 )
-from translator_client import translate_papers
+from translation import build_translation_service
 
 logger = logging.getLogger("digest")
 logging.basicConfig(
@@ -116,18 +116,9 @@ class _HealthcheckAdapter:
         _ping_healthcheck(status, body=body)
 
 
-class _TranslatorAdapter:
-    def __init__(self, url: str) -> None:
-        self._url = url
-
-    def translate_papers(self, papers: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return translate_papers(papers, self._url)
-
-
 def run_digest() -> IssueReport:
     """Ciclo completo: 1 fetch arXiv -> N filtros/emails -> 1 finalize_issue."""
-    translator_url = os.environ.get("TRANSLATOR_URL", "").strip()
-    translator = _TranslatorAdapter(translator_url) if translator_url else None
+    translator = build_translation_service(subscriber_repo.DATA_DIR)
     archive = ArchiveWriter(ARCHIVE_DIR, PUBLIC_PREVIEW_PATH)
     return run_daily_issue(
         store=_RepoAdapter(),

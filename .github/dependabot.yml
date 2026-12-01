@@ -40,16 +40,6 @@ updates:
       listener-docker:
         patterns: ["*"]
 
-  - package-ecosystem: docker
-    directory: /translator
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 7
-    groups:
-      translator-docker:
-        patterns: ["*"]
-
   - package-ecosystem: github-actions
     directory: /
     schedule:

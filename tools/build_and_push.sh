@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build de las 4 imagenes y push a Docker Hub.
+# Build de las 3 imagenes y push a Docker Hub.
 #
 # Correr LOCALMENTE (no en la VM). En Mac M1/M2/M3 cross-compila a linux/amd64
 # (la VM Oracle E2.1.Micro es AMD64).
@@ -10,7 +10,7 @@
 #   3. DOCKERHUB_USER seteado (env var o en .env.prod)
 #
 # Uso:
-#   ./tools/build_and_push.sh              # build + push de los 4 servicios
+#   ./tools/build_and_push.sh              # build + push de los 3 servicios
 #   ./tools/build_and_push.sh subscriptions # solo uno
 #   DOCKERHUB_USER=tu-user ./tools/build_and_push.sh
 
@@ -40,7 +40,7 @@ if [ ! -f "$HOME/.docker/config.json" ] || \
 fi
 
 PLATFORM="linux/amd64"
-SERVICES=("subscriptions" "digest" "listener" "translator")
+SERVICES=("subscriptions" "digest" "listener")
 
 # --- Verificar working tree limpio y resolver GIT_SHA ---
 if [ -n "$(git status --porcelain)" ] && [ "${ALLOW_DIRTY:-0}" != "1" ]; then

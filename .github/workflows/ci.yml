@@ -59,7 +59,7 @@ jobs:
         run: pip install --no-cache-dir "$(grep '^pip-audit==' requirements-dev.txt)"
       - name: Audit service dependencies
         run: |
-          for svc in subscriptions digest listener translator; do
+          for svc in subscriptions digest listener; do
             echo "=== Auditing ${svc}/requirements.txt ==="
             pip-audit --require-hashes -r "${svc}/requirements.txt"
           done

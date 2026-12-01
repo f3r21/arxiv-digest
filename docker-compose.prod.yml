@@ -2,7 +2,7 @@
 #  - SIN mailhog (emails salen por Resend, replies por Mailsac)
 #  - Caddy expone 80+443 publicos (LE auto-emite cert real)
 #  - Imagenes pre-built en Docker Hub (no build en la VM)
-#  - Memory limits estrictos: total <= 500 MB, cabe en VM de 1 GB RAM
+#  - Memory limits estrictos: total = 450 MB (4 contenedores), cabe holgado en VM de 1 GB RAM
 #  - .env.prod en lugar de .env
 #
 # Uso (en la VM, despues de configurar .env.prod):
@@ -71,8 +71,6 @@ services:
     depends_on:
       subscriptions:
         condition: service_healthy
-      translator:
-        condition: service_healthy
     env_file:
       - .env.prod
     volumes:
@@ -118,30 +116,6 @@ services:
           memory: 150M
         reservations:
           memory: 80M
-    logging:
-      driver: json-file
-      options: {max-size: "10m", max-file: "5"}
-
-  translator:
-    image: ${DOCKERHUB_USER}/arxiv-digest-translator:${IMAGE_TAG:-latest}
-    container_name: arxiv-translator
-    restart: always
-    environment:
-      MYMEMORY_EMAIL: "${MYMEMORY_EMAIL:-}"
-      TZ: "${TZ:-UTC}"
-    networks: [internal]
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health', timeout=2).status == 200 else 1)"]
-      interval: 15s
-      timeout: 3s
-      retries: 5
-      start_period: 10s
-    deploy:
-      resources:
-        limits:
-          memory: 120M
-        reservations:
-          memory: 60M
     logging:
       driver: json-file
       options: {max-size: "10m", max-file: "5"}

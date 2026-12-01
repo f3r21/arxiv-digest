@@ -50,8 +50,6 @@ services:
         condition: service_healthy
       mailhog:
         condition: service_started
-      translator:
-        condition: service_healthy
     env_file:
       - .env
     volumes:
@@ -87,24 +85,6 @@ services:
       timeout: 3s
       retries: 5
       start_period: 15s
-    logging:
-      driver: json-file
-      options: {max-size: "5m", max-file: "3"}
-
-  translator:
-    build: ./translator
-    container_name: arxiv-translator
-    restart: unless-stopped
-    environment:
-      MYMEMORY_EMAIL: ""
-      TZ: America/Lima
-    networks: [internal]
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health', timeout=2).status == 200 else 1)"]
-      interval: 15s
-      timeout: 3s
-      retries: 5
-      start_period: 10s
     logging:
       driver: json-file
       options: {max-size: "5m", max-file: "3"}
