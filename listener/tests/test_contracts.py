@@ -1,0 +1,49 @@
+"""Cross-service JSON contract test for subscriber_last_digest.papers_json."""
+
+import json
+import sqlite3
+
+import subscriber_repo
+from reply_handler import select_papers
+
+
+def test_listener_reads_digest_papers_json_contract(tmp_path, monkeypatch):
+    db_path = tmp_path / "subscribers.db"
+    monkeypatch.setattr(subscriber_repo, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(subscriber_repo, "DB_PATH", db_path)
+
+    # Exact schema & payload written by digest/subscriber_repo.py
+    payload = [
+        {
+            "arxiv_id": "2611.00001",
+            "title": "Contract Paper",
+            "authors": ["A. Author"],
+            "pdf_url": "https://arxiv.org/pdf/2611.00001",
+        }
+    ]
+    with sqlite3.connect(db_path) as c:
+        c.executescript(
+            """
+            CREATE TABLE subscriber_last_digest (
+                subscriber_id INTEGER PRIMARY KEY,
+                issue INTEGER NOT NULL,
+                sent_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                papers_json TEXT NOT NULL
+            );
+            """
+        )
+        c.execute(
+            "INSERT INTO subscriber_last_digest (subscriber_id, issue, papers_json) "
+            "VALUES (1, 12, ?)",
+            (json.dumps(payload),),
+        )
+
+    snapshot = subscriber_repo.get_last_digest_for(1)
+    selected = select_papers([1], snapshot)
+    assert selected == [
+        {
+            "number": 1,
+            "title": "Contract Paper",
+            "arxiv_id": "2611.00001",
+        }
+    ]

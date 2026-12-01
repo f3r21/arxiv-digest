@@ -17,12 +17,11 @@ graph TB
     subgraph VM["🖥️ Oracle Cloud E2.1.Micro · 1 GB RAM · $0/mes"]
         CADDY[🔒 caddy<br/>TLS auto<br/>:80 :443<br/>50MB limit]
         SUB[⚙️ subscriptions<br/>FastAPI :8000<br/>150MB limit]
-        DIGEST[📰 digest<br/>cron daily 7am<br/>100MB limit]
-        TRANS[🌍 translator<br/>FastAPI :8001<br/>120MB limit]
-        LIST[📥 listener<br/>poll 10min<br/>150MB limit]
+        DIGEST[📰 digest<br/>cron daily 7am + translation.py<br/>100MB limit]
+        LIST[📥 listener<br/>poll 35min<br/>150MB limit]
 
         subgraph Volume["📦 ./data volume"]
-            DB[(🗄️ SQLite WAL<br/>subscribers.db<br/>replies_processed.db)]
+            DB[(🗄️ SQLite WAL<br/>subscribers.db<br/>replies_processed.db<br/>translation_cache.db)]
             ARCH[📂 archive/<br/>{cat}/{date}.json]
         end
     end
@@ -33,9 +32,8 @@ graph TB
     SUB -.->|read| ARCH
 
     DIGEST -->|cron 07:00 ART| ARXIV
-    DIGEST -->|translate batch| TRANS
-    TRANS -->|cache + fetch| MYMEM
-    DIGEST -->|read subs| DB
+    DIGEST -->|MyMemory + SQLite cache| MYMEM
+    DIGEST -->|read subs / write state| DB
     DIGEST -->|write papers| ARCH
     DIGEST -->|SMTP send| GMAIL
     GMAIL -->|📩 digest email| USER
@@ -71,7 +69,6 @@ sequenceDiagram
     participant G as 📧 Gmail SMTP
     participant D as 📰 digest
     participant A as 📚 arXiv
-    participant T as 🌍 translator
     participant M as 📨 Mailsac
     participant L as 📥 listener
 
@@ -89,10 +86,9 @@ sequenceDiagram
     D->>A: fetch_papers(union of cats)
     A-->>D: 200 papers
     D->>D: filter per subscriber<br/>(unseen + keywords + max_papers)
-    D->>T: translate titles + abstracts
-    T-->>D: ES translations
-    D->>DB: save last_digest snapshot
+    D->>D: translate deduplicated union<br/>(in-process SQLite cache + provider seam)
     D->>G: send digest
+    D->>DB: commit last_digest snapshot + seen marks
     G->>U: 📩 "Hoy: 4 papers nuevos. Responde 1 3 5..."
 
     Note over U,U: 3. Reply for PDFs
@@ -110,12 +106,12 @@ sequenceDiagram
 
 | Decisión | Por qué | Alternativa rechazada |
 |---|---|---|
-| **5 containers vs monolito** | Lifecycles distintos (cron, web, poll). Restart selectivo. Memory limits por servicio. | App Python monolítica con threads — más simple pero acoplada |
+| **4 containers prod (5 en dev)** | Lifecycles distintos (`subscriptions`, `digest`, `listener`, `caddy`; + `mailhog` en dev). Límites suman 450 MB. | Monolito o microservicio separado para `translator` (120 MB extra innecesarios) |
 | **SQLite con WAL** | Cero infra. WAL = concurrent reads. 1-1000 users fit. | Postgres — overkill al inicio |
 | **Caddy en lugar de nginx** | TLS automático Let's Encrypt sin config | nginx + certbot manual |
-| **Gmail SMTP vs Resend/Postmark** | FreeDNS sin DKIM bloquea providers modernos. Gmail App Password funciona | Resend (requiere domain auth) |
-| **Mailsac inbox single** | Mapea sender→subscriber con DB lookup. No necesita SES inbound | AWS SES inbound — más complejo |
-| **MyMemory translator** | Free tier 50k chars/día. Wrapper microservice cachea por hash de texto | OpenAI o DeepL — pagos |
+| **Resend SMTP** | 100 emails/día free con dominio verificado DKIM/SPF/DMARC | Brevo / Gmail App Password |
+| **Mailsac inbox single** | Mapea sender→subscriber con DB lookup (`POLL_INTERVAL_S=2100`). No necesita SES inbound | AWS SES inbound — más complejo |
+| **Traducción en `digest/translation.py`** | Free tier MyMemory 50k chars/día detrás de `TranslationProvider` seam + caché SQLite WAL que no cachea fallos | Contenedor separado o LLM pago |
 | **Oracle Free Tier** | E2.1.Micro AMD, 1 GB RAM, $0/mes indefinido | GCP/AWS — costo o complejidad |
 | **Mailhog para dev** | SMTP local, capture in browser. Mismo `docker-compose.yml` que prod | mocks de Python — menos fiel |
 

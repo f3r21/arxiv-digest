@@ -15,14 +15,14 @@ Systems, Theory, NLP, Computer Vision, Security, Robotics).
 - **Producto en vivo:** `https://arxivdaily.ignorelist.com` (Oracle Cloud
   Free Tier, AMD E2.1.Micro, 1 GB RAM)
 - **Repo:** open source, MIT, self-hosteable end-to-end gratis
-- **Stack:** 6 contenedores Docker (FastAPI + Caddy + Jinja + SQLite),
+- **Stack:** 5 contenedores Docker en dev / 4 en prod (FastAPI + Caddy + Jinja + SQLite),
   ~165 MB de RAM en idle
 - **Identidad visual:** ver [`docs/DESIGN_BRIEF.md`](docs/DESIGN_BRIEF.md)
 - Proyecto del curso **CS3P2 Cloud Computing** — caso de uso de Docker.
 
 ## Arquitectura
 
-Seis servicios orquestados por `docker-compose.yml`:
+Cinco servicios en dev (`docker-compose.yml`; cuatro en prod sin `mailhog`):
 
 ```
             internet                       LAN docker
@@ -32,14 +32,14 @@ Seis servicios orquestados por `docker-compose.yml`:
                                        +---------------+
                                               ^   subscribers.db
                                               |
-   arXiv API ---HTTP--->  +-----------+    --|--->    +--------------+
-   (export)               |  digest   |               |  translator  | --> MyMemory
-                          | scheduler |-------------> +--------------+
-                          +-----------+   SMTP
-                                |
+   arXiv API ---HTTP--->  +---------------+ --+
+   (export)               |    digest     | --> MyMemory (in-process + SQLite cache)
+                          |  scheduler    |
+                          +---------------+
+                                |  SMTP
                                 v
                          +-----------+
-                         |  mailhog  |  (dev)   o   Resend/Brevo (prod)
+                         |  mailhog  |  (dev)   o   Resend (prod)
                          |  (buzon)  |
                          +-----------+
                                 ^
@@ -55,13 +55,10 @@ Seis servicios orquestados por `docker-compose.yml`:
 - **caddy** — reverse proxy con HTTPS automático. En producción obtiene cert
   de Let's Encrypt; en dev (`SUBSCRIPTIONS_DOMAIN=localhost`) usa CA interno.
 - **digest** — cada día lista los suscriptores activos, hace **una sola**
-  consulta a arXiv con la unión de categorías, y aplica filtro + dedup +
-  email por suscriptor. Cada email lleva un footer + `List-Unsubscribe`
-  personalizado.
-- **translator** — microservicio FastAPI interno; expone `POST /translate` y
-  llama a la API pública de [MyMemory](https://mymemory.translated.net/doc/spec.php).
-  Sin API key. Cachea por texto, así que repetir un paper para N suscriptores
-  cuesta una sola llamada.
+  consulta a arXiv con la unión de categorías, aplica filtro + dedup +
+  traducción in-process (`digest/translation.py` con caché SQLite WAL y
+  *provider seam* hacia [MyMemory](https://mymemory.translated.net/doc/spec.php))
+  y envía un email por suscriptor con `List-Unsubscribe` personalizado.
 - **listener** — hace polling al inbox configurado; cuando ve un reply,
   resuelve el `From` contra la tabla de suscriptores, busca el snapshot
   per-usuario y le devuelve enlaces a los PDFs al sender. Mensajes de senders
@@ -186,20 +183,20 @@ El listener hace polling cada 30 s; espera ese tiempo y revisa MailHog.
 
 ## Traducción al español
 
-El servicio `translator` traduce título y abstract de cada paper a español antes
-del envío. Configuración relevante en `docker-compose.yml`:
+`digest/translation.py` traduce título y abstract de cada paper único una sola
+vez por corrida (con caché persistente en `data/translation_cache.db` y sin
+cachear fallos). Configuración en `.env`:
 
 - **Subir cuota gratuita**: MyMemory da ~5000 chars/día por IP sin email, y
-  ~50000 chars/día si pones tu correo. Edita `translator.environment`:
+  ~50000 chars/día si configuras `MYMEMORY_EMAIL`:
 
-  ```yaml
-  MYMEMORY_EMAIL: "tucorreo@example.com"
+  ```env
+  TRANSLATOR_PROVIDER=mymemory
+  MYMEMORY_EMAIL=tucorreo@example.com
   ```
 
-- **Desactivar el translator**: quita la variable `TRANSLATOR_URL` del bloque
-  `digest.environment` (o ponla en `""`). El digest sale en inglés sin tocar
-  ningún otro código. También puedes bajar solo ese contenedor:
-  `docker compose stop translator`.
+- **Desactivar la traducción**: pon `TRANSLATOR_PROVIDER=none` (o
+  `TRANSLATOR_ENABLED=0`) en `.env`. El digest sale en inglés sin tocar código.
 
 ## Modo live: Brevo + Mailsac
 
@@ -231,7 +228,7 @@ Para recibir el digest en un correo real **sin Gmail + app password**:
    MAILSAC_API_KEY=k_xxxxxxxxxxxxxxxx
    MAILSAC_INBOX=tu-inbox@mailsac.com
 
-   POLL_INTERVAL_S=600
+   POLL_INTERVAL_S=2100
    ```
 
 4. Reinicia el stack:
@@ -251,9 +248,8 @@ El digest llegará a tu Gmail (`From: tucorreo@gmail.com`,
 `Reply-To: tu-inbox@mailsac.com`). Cuando respondas, la reply va a Mailsac; el
 listener la lee por API y te manda enlaces a los PDFs.
 
-**Rate-limit Mailsac**: el plan gratis da 1500 calls/mes; con `POLL_INTERVAL_S=600`
-(10 min) gastas ~4320 calls/mes. Si esperás muchos suscriptores activos,
-considerá subir el plan.
+**Rate-limit Mailsac**: el plan gratis da 1500 calls/mes; con `POLL_INTERVAL_S=2100`
+(35 min) gastas ~1275 calls/mes, dejando margen para leer cuerpos y borrar mensajes.
 
 ## Deploy en VPS (Hetzner / DO / Oracle Free)
 
@@ -330,18 +326,16 @@ arxiv-digest/
 ├── digest/                 # servicio digest (per-subscriber)
 │   ├── Dockerfile
 │   ├── requirements.txt
-│   ├── main.py             # scheduler + run_digest()
+│   ├── daily_issue.py      # orquestación del issue diario
 │   ├── arxiv_client.py     # consulta la API de arXiv
 │   ├── filter_engine.py    # aplica keywords/authors per-subscriber
-│   ├── translator_client.py# llama al servicio translator
-│   ├── email_sender.py     # send_digest_to(subscriber, papers, issue)
+│   ├── translation.py      # traducción EN->ES + caché SQLite + adapter
+│   ├── archive_writer.py   # escribe ediciones públicas y preview
+│   ├── email_sender.py     # compose/send del digest
+│   ├── mailer.py           # seam Mailer + SmtpMailer
 │   ├── subscriber_repo.py  # read subscribers, per-user state
-│   ├── unsubscribe_tokens.py # firma URL de unsubscribe
+│   ├── tokens.py           # firma URLs manage + unsubscribe
 │   └── templates/digest.txt|.html
-├── translator/             # servicio translator (FastAPI + MyMemory)
-│   ├── Dockerfile
-│   ├── requirements.txt
-│   └── main.py             # POST /translate, chunking, cache
 ├── listener/               # servicio listener multi-subscriber
 │   ├── Dockerfile
 │   ├── requirements.txt

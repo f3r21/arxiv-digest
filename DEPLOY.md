@@ -109,15 +109,16 @@ cd ~/path/to/arxiv-digest
 DOCKERHUB_USER=tu-username ./tools/build_and_push.sh
 ```
 
-El script construye las 4 imágenes con `--platform linux/amd64` (importa si
+El script construye las 3 imágenes con `--platform linux/amd64` (importa si
 tu laptop es Mac M1/M2/M3, la VM es AMD) y las pushea a:
 
 - `hub.docker.com/r/tu-username/arxiv-digest-subscriptions`
 - `hub.docker.com/r/tu-username/arxiv-digest-digest`
 - `hub.docker.com/r/tu-username/arxiv-digest-listener`
-- `hub.docker.com/r/tu-username/arxiv-digest-translator`
 
-Verificá en `hub.docker.com` que aparezcan los 4 repos públicos.
+Verificá en `hub.docker.com` que aparezcan los 3 repos públicos.
+
+*(La traducción EN→ES corre in-process dentro de `digest` vía `TRANSLATOR_PROVIDER=mymemory` y `MYMEMORY_EMAIL` opcional).*
 
 ---
 

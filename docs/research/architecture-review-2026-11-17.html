@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Architecture review: arxiv-digest</title>
+<script src="https://cdn.tailwindcss.com/3.4.16"></script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "loose" });
+</script>
+<style>
+  .seam { stroke-dasharray: 4 4; }
+  .deep { background: linear-gradient(135deg, #0f172a, #1e293b); }
+  .label { font-size: .7rem; text-transform: uppercase; letter-spacing: .08em; }
+  pre.mermaid { background: transparent; }
+</style>
+</head>
+<body class="bg-stone-50 text-slate-900 font-sans">
+<main class="max-w-5xl mx-auto px-4 sm:px-6 py-12 space-y-12">
+
+<header class="space-y-4">
+  <p class="label text-slate-500">arxiv-digest · main @ 11d2275 · 2026-11-17</p>
+  <h1 class="font-serif text-4xl">Architecture review</h1>
+  <p class="text-slate-600 max-w-3xl">Encuesta de <em>deepening opportunities</em> en los 4 servicios (~3.700 líneas de Python). El vocabulario de arquitectura está en inglés a propósito: module, interface, seam, adapter, depth, leverage, locality. Todavía no hay <code>GLOSSARY.md</code>; los nombres de dominio salen de CLAUDE.md: subscriber, digest, issue, snapshot, reply, archive, edition.</p>
+  <div class="flex flex-wrap gap-4 text-xs text-slate-600">
+    <span class="flex items-center gap-2"><span class="inline-block w-5 h-4 border-2 border-slate-500 bg-white"></span>module</span>
+    <span class="flex items-center gap-2"><svg width="28" height="8"><line x1="0" y1="4" x2="28" y2="4" stroke="#475569" stroke-width="2" class="seam"/></svg>seam</span>
+    <span class="flex items-center gap-2"><svg width="28" height="8"><line x1="0" y1="4" x2="28" y2="4" stroke="#dc2626" stroke-width="2"/></svg>leakage</span>
+    <span class="flex items-center gap-2"><span class="inline-block w-5 h-4 deep"></span>deep module</span>
+  </div>
+  <div class="rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-700">
+    <strong>Restricciones respetadas:</strong> VM de 1 GB con límites de memoria por contenedor, touch de <code>/tmp/alive</code> en digest/listener, salts <code>confirm</code>/<code>unsubscribe</code>/<code>manage</code> idénticos, un solo SQLite en WAL, cuotas de arXiv/MyMemory/Mailsac/Resend. Dijiste que la regla “sin código compartido” se puede discutir: los candidatos 2, 3 y 6 dependen de esa decisión (ADR).
+  </div>
+</header>
+
+<section id="candidates" class="space-y-10">
+
+<!-- 1 -->
+<article id="c1" class="rounded-xl border border-slate-200 bg-white p-6 space-y-5 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">1 · Deepen la entrega del digest (Daily issue)</h2>
+    <span class="rounded-full bg-emerald-100 text-emerald-800 px-3 py-0.5 text-xs font-semibold">Strong</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 px-3 py-0.5 text-xs">ports &amp; adapters</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 px-3 py-0.5 text-xs">local-substitutable</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600">
+    <li>digest/main.py:191-253 (run_digest)</li><li>digest/subscriber_repo.py</li><li>digest/email_sender.py</li><li>digest/translator_client.py</li>
+  </ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-3"><p class="label text-slate-500 mb-2">Before</p>
+<pre class="mermaid">
+flowchart TB
+  R[run_digest · 60 líneas] --> S[save_last_digest_for]
+  R --> E[send_digest_to · smtplib inline]
+  R --> M[mark_seen_for]
+  R --> T[translate_papers · requests inline]
+  R --> A[arxiv · feedparser inline]
+  R --> H[healthcheck · urllib inline]
+  S -.snapshot antes del envío.-> E
+  E -.seen después.-> M
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  class S,M leak
+</pre></div>
+    <div class="rounded-lg border border-slate-200 p-3"><p class="label text-slate-500 mb-2">After</p>
+<pre class="mermaid">
+flowchart TB
+  J[scheduler + /tmp/alive] --> D
+  subgraph D[Daily issue · deep module]
+    direction TB
+    d1[filtrar] --> d2[traducir] --> d3[enviar] --> d4[commit snapshot + seen]
+  end
+  D -.seam.-> P1([arXiv source])
+  D -.seam.-> P2([Mailer])
+  D -.seam.-> P3([Translator])
+  classDef deep fill:#0f172a,color:#fff;
+  class D deep
+</pre></div>
+  </div>
+  <p><strong>Problem:</strong> el snapshot de respuesta se guarda <em>antes</em> del envío y los papers se marcan vistos <em>después</em> (main.py:229-237). Si falla el SMTP, el listener mapea los números de la respuesta a un digest que el subscriber nunca recibió. Si falla <code>mark_seen</code>, se reenvían al día siguiente. Ningún test cubre <code>run_digest</code>.</p>
+  <p><strong>Solution:</strong> un module “Daily issue” con interface <code>run(today) → IssueReport</code>. Dentro decide el orden: enviar y después confirmar el snapshot y los vistos en una transacción. arXiv, mailer y translator entran como adapters; SQLite real en un archivo temporal.</p>
+  <ul class="list-disc pl-5 text-sm text-slate-700">
+    <li>locality: el invariante “snapshot = lo enviado” vive en un solo lugar</li>
+    <li>tests de punta a punta sin red</li>
+    <li>el issue huérfano (main.py:210) queda cubierto</li>
+    <li>la interface pasa a ser el test surface</li>
+  </ul>
+</article>
+
+<!-- 2 -->
+<article id="c2" class="rounded-xl border border-slate-200 bg-white p-6 space-y-5 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">2 · Un solo Subscriber store con dueño del schema</h2>
+    <span class="rounded-full bg-emerald-100 text-emerald-800 px-3 py-0.5 text-xs font-semibold">Strong</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 px-3 py-0.5 text-xs">local-substitutable</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600">
+    <li>subscriptions/db.py:24-104</li><li>digest/subscriber_repo.py:17-88</li><li>listener/subscriber_repo.py</li><li>listener/db.py</li>
+  </ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-3"><p class="label text-slate-500 mb-2">Before</p>
+<pre class="mermaid">
+flowchart LR
+  S1[subscriptions/db.py<br/>schema + FK CASCADE] --> DB[(subscribers.db)]
+  S2[digest/subscriber_repo.py<br/>schema SIN FK] --> DB
+  S3[listener/subscriber_repo.py<br/>WAL, sin commit] --> DB
+  S4[listener/db.py<br/>sin WAL ni timeout] --> DB2[(replies.db)]
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  class S2,S3 leak
+</pre></div>
+    <div class="rounded-lg border border-slate-200 p-3"><p class="label text-slate-500 mb-2">After</p>
+<pre class="mermaid">
+flowchart LR
+  a[subscriptions] --> ST
+  b[digest] --> ST
+  c[listener] --> ST
+  subgraph ST[Subscriber store · deep]
+    m[migraciones user_version]
+    p[política de conexión]
+    sn[forma del snapshot]
+  end
+  ST --> DB[(subscribers.db)]
+  classDef deep fill:#0f172a,color:#fff;
+  class ST deep
+</pre></div>
+  </div>
+  <p><strong>Problem:</strong> el schema se declara dos veces y ya divergió: el schema que queda depende de qué servicio arranca primero. Hay tres políticas de conexión distintas. La forma de <code>papers_json</code> se asume en digest y en listener sin que la escriba nadie. En el listener, un “database is locked” se convierte en “sender desconocido” y la respuesta se borra (listener/subscriber_repo.py:43 → main.py:35).</p>
+  <p><strong>Solution:</strong> un module compartido dueño del schema, de las migraciones (<code>PRAGMA user_version</code>), de los pragmas y de la forma del snapshot. Cada servicio llama funciones con intención: <code>active_subscribers()</code>, <code>record_delivery()</code>, <code>last_snapshot()</code>.</p>
+  <ul class="list-disc pl-5 text-sm text-slate-700">
+    <li>locality: el schema vive en un lugar</li>
+    <li>los errores de BD dejan de tragarse en silencio</li>
+    <li>leverage: 3 call sites, un test suite</li>
+  </ul>
+  <div class="rounded-md bg-amber-50 border border-amber-200 px-3 py-2 text-sm text-amber-900">Requiere decidir el código compartido (ADR): hoy cada imagen se construye desde su propio directorio (<code>COPY *.py</code>).</div>
+</article>
+
+<!-- 3 -->
+<article id="c3" class="rounded-xl border border-slate-200 bg-white p-6 space-y-5 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">3 · Subscriber links: tokens y URLs en un module</h2>
+    <span class="rounded-full bg-emerald-100 text-emerald-800 px-3 py-0.5 text-xs font-semibold">Strong</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 px-3 py-0.5 text-xs">in-process</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600">
+    <li>subscriptions/tokens.py:8-56</li><li>digest/unsubscribe_tokens.py</li><li>digest/manage_tokens.py</li><li>listener/tokens.py</li><li>subscriptions/main.py:369,455 · email_outbound.py:43</li>
+  </ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-3"><p class="label text-slate-500 mb-3">Before: mass diagram</p>
+      <div class="flex items-end gap-6 h-56">
+        <div class="flex flex-col items-center gap-1"><div class="w-14 bg-red-200 border-2 border-red-500" style="height:150px"></div><div class="w-14 bg-slate-300" style="height:30px"></div><span class="label text-slate-500">4 copias</span></div>
+        <div class="text-xs text-slate-600 space-y-1 pb-4">
+          <p>salts literales en 5 sitios</p><p>secret faltante: raise vs placeholder</p><p>placeholder termina en <code>List-Unsubscribe</code></p><p>manage/unsubscribe sin max_age</p><p>rutas que solo conoce subscriptions</p>
+        </div>
+      </div></div>
+    <div class="rounded-lg border border-slate-200 p-3"><p class="label text-slate-500 mb-3">After</p>
+      <div class="flex items-end gap-6 h-56">
+        <div class="flex flex-col items-center gap-1"><div class="w-14 bg-emerald-200 border-2 border-emerald-600" style="height:30px"></div><div class="w-14 deep" style="height:150px"></div><span class="label text-slate-500">1 module</span></div>
+        <div class="text-xs text-slate-600 space-y-1 pb-4 font-mono">
+          <p>manage_url(sub_id)</p><p>unsubscribe_url(sub_id)</p><p>confirm_url(payload)</p><p>read(token, purpose)</p>
+        </div>
+      </div></div>
+  </div>
+  <p><strong>Problem:</strong> el invariante real (salts, secret y rutas) está copiado en 4 modules shallow que ya divergen: si falta el secret, subscriptions lanza un error y digest/listener emiten URLs falsas.</p>
+  <p><strong>Solution:</strong> un module que construye y lee los enlaces del subscriber, con el salt elegido por propósito y el comportamiento ante un secret faltante decidido una sola vez.</p>
+  <ul class="list-disc pl-5 text-sm text-slate-700">
+    <li>leverage: 3 servicios, una interface</li>
+    <li>un round-trip test cubre todos</li>
+    <li>se borran 4 wrappers shallow</li>
+  </ul>
+  <div class="rounded-md bg-amber-50 border border-amber-200 px-3 py-2 text-sm text-amber-900">Mismo ADR que el candidato 2 (código compartido).</div>
+</article>
+
+<!-- 4 -->
+<article id="c4" class="rounded-xl border border-slate-200 bg-white p-6 space-y-5 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">4 · Deepen el manejo de replies</h2>
+    <span class="rounded-full bg-emerald-100 text-emerald-800 px-3 py-0.5 text-xs font-semibold">Strong</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 px-3 py-0.5 text-xs">ports &amp; adapters</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 px-3 py-0.5 text-xs">mock</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600">
+    <li>listener/main.py:31-96</li><li>listener/inbox/{base,mailhog,mailsac}.py</li><li>listener/pdf_downloader.py</li><li>listener/email_sender.py</li>
+  </ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-3"><p class="label text-slate-500 mb-2">Before: cross-section</p>
+      <div class="space-y-1 text-xs">
+        <div class="h-9 border-l-4 border-slate-400 bg-slate-50 pl-2 flex items-center">poll loop · while True</div>
+        <div class="h-9 border-l-4 border-red-500 bg-red-50 pl-2 flex items-center">DB locked → “desconocido” → borrado</div>
+        <div class="h-9 border-l-4 border-slate-400 bg-slate-50 pl-2 flex items-center">parse_reply (el único module testeado)</div>
+        <div class="h-9 border-l-4 border-red-500 bg-red-50 pl-2 flex items-center">0 PDFs → marcado procesado, sin respuesta</div>
+        <div class="h-9 border-l-4 border-red-500 bg-red-50 pl-2 flex items-center">falla SMTP → re-descarga en cada poll</div>
+        <div class="h-9 border-l-4 border-red-500 bg-red-50 pl-2 flex items-center">Mailsac: N+1 llamadas antes de is_processed</div>
+      </div></div>
+    <div class="rounded-lg border border-slate-200 p-3"><p class="label text-slate-500 mb-2">After</p>
+      <div class="space-y-1 text-xs">
+        <div class="h-9 border-l-4 border-slate-400 bg-slate-50 pl-2 flex items-center">poll loop + /tmp/alive (delgado)</div>
+        <div class="h-40 deep text-white pl-3 pt-3 rounded-r">
+          <p class="label text-slate-300">Reply handling · deep</p>
+          <p class="mt-2 font-mono">handle(msg) → Outcome</p>
+          <p class="mt-2 text-slate-300">replied · unknown_sender · no_numbers · no_snapshot · retry_later</p>
+          <p class="mt-2 text-slate-400">adapters: inbox (Mailsac · MailHog · in-memory), mailer, pdf source</p>
+        </div>
+      </div></div>
+  </div>
+  <p><strong>Problem:</strong> las decisiones de flujo (descartar, reintentar, en qué orden se marca como procesado) viven en <code>_process_message</code> junto a 7 colaboradores importados del module. Los errores se tragan y las respuestas de subscribers reales se pierden. El seam del inbox es real (2 adapters), pero ningún test lo cruza.</p>
+  <p><strong>Solution:</strong> <code>handle(msg) → Outcome</code> con los colaboradores inyectados. Un tercer adapter en memoria para los tests. El chequeo de procesado va antes de pedir el body a Mailsac.</p>
+  <ul class="list-disc pl-5 text-sm text-slate-700">
+    <li>locality: un Outcome por rama</li>
+    <li>baja el gasto de cuota de Mailsac</li>
+    <li>tests sin red ni /app/data</li>
+  </ul>
+</article>
+
+<!-- 5 -->
+<article id="c5" class="rounded-xl border border-slate-200 bg-white p-6 space-y-5 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">5 · Subscription lifecycle fuera de los handlers</h2>
+    <span class="rounded-full bg-emerald-100 text-emerald-800 px-3 py-0.5 text-xs font-semibold">Strong</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 px-3 py-0.5 text-xs">local-substitutable</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600">
+    <li>subscriptions/main.py:286-485</li><li>subscriptions/db.py:107-251</li><li>subscriptions/email_outbound.py</li>
+  </ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-3"><p class="label text-slate-500 mb-2">Before</p>
+<pre class="mermaid">
+flowchart TB
+  H1[POST /subscribe] --> V1[reglas de preferencias v1]
+  H2[POST /manage] --> V2[reglas de preferencias v2]
+  H1 --> X[HTTPException desde validación]
+  H3["GET /manage"] --> Q[2 queries para saber si está activo]
+  H4["/unsubscribe"] --> U[no chequea si está activo]
+  C["/confirm"] --> I[insert_subscriber = upsert oculto]
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  class V1,V2,X,U,I leak
+</pre></div>
+    <div class="rounded-lg border border-slate-200 p-3"><p class="label text-slate-500 mb-2">After</p>
+<pre class="mermaid">
+flowchart TB
+  H[handlers HTTP delgados] --> L
+  subgraph L[Subscriptions · deep]
+    r[request] --> c[confirm]
+    c --> u[update prefs]
+    u --> x[unsubscribe]
+  end
+  L -.seam.-> M([Mailer])
+  L --> DB[(SQLite)]
+  classDef deep fill:#0f172a,color:#fff;
+  class L deep
+</pre></div>
+  </div>
+  <p><strong>Problem:</strong> las reglas de preferencias están escritas dos veces. “Subscriber activo” se codifica de tres formas. Las confirmaciones pendientes se acumulan sin limpieza. <code>subscribe_attempts</code> se escribe pero nadie lo lee. Por HTTP solo hay tests de <code>/subscribe</code>; el round trip subscribe → confirm no tiene test.</p>
+  <p><strong>Solution:</strong> un module <code>request / confirm / update / unsubscribe</code> con errores de dominio. Los handlers solo traducen a HTTP.</p>
+  <ul class="list-disc pl-5 text-sm text-slate-700">
+    <li>locality: las reglas viven una sola vez</li>
+    <li>el round trip se testea sin HTTP</li>
+    <li>se borra <code>subscribe_attempts</code></li>
+  </ul>
+</article>
+
+<!-- 6 -->
+<article id="c6" class="rounded-xl border border-slate-200 bg-white p-6 space-y-5 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">6 · Un Mailer con dos adapters</h2>
+    <span class="rounded-full bg-amber-100 text-amber-800 px-3 py-0.5 text-xs font-semibold">Worth exploring</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 px-3 py-0.5 text-xs">mock</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600">
+    <li>subscriptions/email_outbound.py:13-39</li><li>digest/email_sender.py:20-112</li><li>listener/email_sender.py:15-98</li>
+  </ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-3"><p class="label text-slate-500 mb-2">Before</p>
+<pre class="mermaid">
+flowchart LR
+  a[subscriptions · 15s · sin List-*] --> SMTP
+  b[digest · 20s · https+mailto] --> SMTP
+  c[listener · 20s · solo https] --> SMTP
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  class a,b,c leak
+</pre></div>
+    <div class="rounded-lg border border-slate-200 p-3"><p class="label text-slate-500 mb-2">After</p>
+<pre class="mermaid">
+flowchart LR
+  a[3 servicios] --> M["Mailer · send(message)"]
+  M -.seam.-> S([SMTP / Resend])
+  M -.seam.-> F([in-memory · tests])
+  classDef deep fill:#0f172a,color:#fff;
+  class M deep
+</pre></div>
+  </div>
+  <p><strong>Problem:</strong> la config SMTP se lee 3 veces al importar, con timeouts y headers <code>List-*</code> distintos. La única forma de testear es monkeypatch.</p>
+  <p><strong>Solution:</strong> un Mailer con <code>send(message)</code>, SMTP en prod y un adapter en memoria para tests. Dos adapters hacen el seam real.</p>
+  <ul class="list-disc pl-5 text-sm text-slate-700"><li>headers de deliverability en un lugar</li><li>los tests verifican el email armado</li></ul>
+  <div class="rounded-md bg-amber-50 border border-amber-200 px-3 py-2 text-sm text-amber-900">Depende del ADR de código compartido y de la investigación de email (¿SMTP o API HTTP de Resend?).</div>
+</article>
+
+<!-- 7 -->
+<article id="c7" class="rounded-xl border border-slate-200 bg-white p-6 space-y-5 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">7 · Archive edition como contrato con un dueño</h2>
+    <span class="rounded-full bg-amber-100 text-amber-800 px-3 py-0.5 text-xs font-semibold">Worth exploring</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 px-3 py-0.5 text-xs">local-substitutable</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600">
+    <li>digest/main.py:66-167 (_write_archive, _write_public_preview)</li><li>subscriptions/archive_repo.py</li><li>subscriptions/main.py:168-188, 213-274, 552-651</li><li>digest/email_sender.py:81</li>
+  </ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-3"><p class="label text-slate-500 mb-2">Before</p>
+<pre class="mermaid">
+flowchart LR
+  W[digest escribe JSON a mano] --> F[(archive/cat/date.json)]
+  F --> R[archive_repo adivina claves]
+  R --> H[handlers: guard de path + XML a mano]
+  L["link ver en navegador: categories 0 + fecha local"] -.puede dar 404.-> F
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  class R,H,L leak
+</pre></div>
+    <div class="rounded-lg border border-slate-200 p-3"><p class="label text-slate-500 mb-2">After</p>
+<pre class="mermaid">
+flowchart LR
+  W[digest] --> A
+  H[handlers] --> A
+  subgraph A[Archive · deep]
+    w[write edition] --- r[read edition]
+    r --- u[edition_url]
+  end
+  A --> F[(archive/)]
+  classDef deep fill:#0f172a,color:#fff;
+  class A deep
+</pre></div>
+  </div>
+  <p><strong>Problem:</strong> el formato del JSON es implícito entre dos servicios. El guard contra path traversal vive en cada caller. El link “ver en navegador” puede dar 404, porque usa la fecha local y la primera categoría del subscriber.</p>
+  <p><strong>Solution:</strong> un module que escribe, lee y produce la URL de una edition.</p>
+  <ul class="list-disc pl-5 text-sm text-slate-700"><li>el guard entra a la interface</li><li>arregla el 404 de raíz</li></ul>
+</article>
+
+<!-- 8 -->
+<article id="c8" class="rounded-xl border border-slate-200 bg-white p-6 space-y-5 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">8 · Translator como module dentro de digest</h2>
+    <span class="rounded-full bg-amber-100 text-amber-800 px-3 py-0.5 text-xs font-semibold">Worth exploring</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 px-3 py-0.5 text-xs">mock</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600"><li>translator/main.py</li><li>digest/translator_client.py</li><li>digest/main.py:215,227</li></ul>
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="rounded-lg border border-slate-200 p-3"><p class="label text-slate-500 mb-2">Before</p>
+<pre class="mermaid">
+flowchart LR
+  D[digest] -- HTTP · timeout 5s --> T[translator · 120 MB<br/>cache sin límite<br/>cachea fallos]
+  T -- 10s por chunk --> MM([MyMemory])
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  class T leak
+</pre></div>
+    <div class="rounded-lg border border-slate-200 p-3"><p class="label text-slate-500 mb-2">After</p>
+<pre class="mermaid">
+flowchart LR
+  D[digest] --> TR[Translation · deep<br/>cache persistente]
+  TR -.seam.-> P([proveedor])
+  TR -.seam.-> F([fake · tests])
+  classDef deep fill:#0f172a,color:#fff;
+  class TR deep
+</pre></div>
+  </div>
+  <p><strong>Problem:</strong> un seam HTTP con un solo adapter, un contenedor completo para eso, fallos cacheados como inglés para siempre y timeouts que no coinciden.</p>
+  <p><strong>Solution:</strong> traducir dentro de digest, con cache en SQLite y el proveedor como adapter. Se borra un contenedor.</p>
+  <ul class="list-disc pl-5 text-sm text-slate-700"><li>libera ~120 MB de la VM</li><li>se borra un seam de red falso</li></ul>
+  <div class="rounded-md bg-amber-50 border border-amber-200 px-3 py-2 text-sm text-amber-900">La investigación de SOTA de traducción (en curso) puede cambiar el proveedor.</div>
+</article>
+
+<!-- 9 -->
+<article id="c9" class="rounded-xl border border-slate-200 bg-white p-6 space-y-5 shadow-sm">
+  <div class="flex flex-wrap items-center gap-2">
+    <h2 class="font-serif text-2xl mr-2">9 · Config cargada una vez e inyectada</h2>
+    <span class="rounded-full bg-slate-200 text-slate-700 px-3 py-0.5 text-xs font-semibold">Speculative</span>
+    <span class="rounded-full bg-slate-100 text-slate-700 px-3 py-0.5 text-xs">in-process</span>
+  </div>
+  <ul class="font-mono text-sm text-slate-600"><li>*/email_sender.py, */tokens.py, digest/arxiv_client.py:16, digest/main.py:38-44, */conftest.py</li></ul>
+  <p><strong>Problem:</strong> las variables de entorno se leen al importar, así que los tests tienen que fijarlas antes de importar (por ejemplo, el TTL de confirm no se puede probar). <strong>Solution:</strong> resolverlo dentro de los candidatos 1 a 6 en vez de hacerlo por separado; por sí solo tiene poco leverage.</p>
+</article>
+
+</section>
+
+<section class="rounded-xl border border-slate-200 bg-white p-6 space-y-3">
+  <h2 class="font-serif text-xl">Fuera de la encuesta: bugs y código muerto</h2>
+  <p class="text-sm text-slate-600">No son deepenings, pero aparecieron en la exploración. Son buenos tickets chicos:</p>
+  <ul class="list-disc pl-5 text-sm text-slate-700 space-y-1">
+    <li>El formato de <code>basicConfig</code> antepone <code>INIT:</code> a todas las líneas (subscriptions/main.py:32, listener/main.py:24), así que salen como <code>INIT: ERROR: …</code>.</li>
+    <li>Código muerto: <code>filter_engine.load_filters</code>, <code>listener/db.py</code> <code>LAST_DIGEST_JSON</code>/<code>get_last_digest_papers</code>, <code>archive_repo.iter_all_editions</code>, la tabla <code>subscribe_attempts</code>.</li>
+    <li>Tests que no verifican nada: test_validation.py:80-90, test_db.py:75-78.</li>
+    <li>La respuesta cita los números pedidos, no los entregados (listener/main.py:65).</li>
+    <li><code>apply_filters</code> muta los dicts compartidos (filter_engine.py:51); hoy no se ve, pero rompe cualquier cambio futuro.</li>
+    <li>Un User-Agent con un email personal hardcodeado como default (arxiv_client.py:16).</li>
+  </ul>
+</section>
+
+<section id="top-recommendation" class="deep text-white rounded-xl p-8 space-y-3">
+  <p class="label text-slate-300">Top recommendation</p>
+  <h2 class="font-serif text-3xl"><a href="#c1" class="underline decoration-emerald-400">1 · Deepen la entrega del digest</a></h2>
+  <p class="text-slate-200 max-w-3xl">Es el camino que corre todos los días, tiene un bug real de consistencia (snapshot antes del envío) y no depende del ADR de código compartido. Además, sus tests de punta a punta sirven de red de seguridad para los candidatos 2, 3 y 6 cuando se decida ese ADR.</p>
+</section>
+
+</main>
+</body>
+</html>
