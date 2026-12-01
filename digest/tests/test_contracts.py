@@ -49,9 +49,17 @@ def test_record_delivery_writes_listener_snapshot_contract(tmp_path, monkeypatch
             "title": "Contract Paper",
             "authors": ["A. Author"],
             "pdf_url": "https://arxiv.org/pdf/2611.00001",
-        }
+            "license": "http://creativecommons.org/licenses/by/4.0/",
+        },
+        {
+            "arxiv_id": "2611.00002",
+            "title": "Legacy Paper Without License",
+            "authors": ["B. Author"],
+            "pdf_url": "https://arxiv.org/pdf/2611.00002",
+        },
     ]
     assert subscriber_repo.record_delivery(sub_id, 12, papers) is True
+    assert "license" not in papers[1]
 
     with sqlite3.connect(db_path) as c:
         row = c.execute(
@@ -60,8 +68,10 @@ def test_record_delivery_writes_listener_snapshot_contract(tmp_path, monkeypatch
         ).fetchone()
     assert row[0] == 12
     loaded = json.loads(row[1])
-    assert isinstance(loaded, list) and len(loaded) == 1
-    assert {"arxiv_id", "title", "authors", "pdf_url"} <= set(loaded[0].keys())
+    assert isinstance(loaded, list) and len(loaded) == 2
+    assert {"arxiv_id", "title", "authors", "pdf_url", "license"} <= set(loaded[0].keys())
+    assert loaded[0]["license"] == "http://creativecommons.org/licenses/by/4.0/"
+    assert loaded[1]["license"] == ""
 
 
 def test_archive_writer_emits_subscriptions_archive_contract(tmp_path):
@@ -76,6 +86,7 @@ def test_archive_writer_emits_subscriptions_archive_contract(tmp_path):
                 "categories": ["cs.AI"],
                 "published": "2026-11-30T00:00:00Z",
                 "pdf_url": "https://arxiv.org/pdf/2611.00001",
+                "license": "http://creativecommons.org/licenses/by/4.0/",
             }
         ],
         issue=12,
@@ -86,3 +97,4 @@ def test_archive_writer_emits_subscriptions_archive_contract(tmp_path):
     )
     assert {"category", "date", "issue", "generated_at", "papers"} <= set(payload.keys())
     assert set(ARCHIVE_PAPER_FIELDS) <= set(payload["papers"][0].keys())
+    assert payload["papers"][0]["license"] == "http://creativecommons.org/licenses/by/4.0/"

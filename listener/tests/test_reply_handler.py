@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import requests
+from pdf_downloader import AttachmentBudget, PdfDownloadResult
 from reply_handler import ReplyCaps, ReplyHandler, ReplyOutcome
 from subscriber_repo import Subscriber
 
@@ -99,6 +100,7 @@ def _make_handler(
     replies: _InMemoryReplies | None = None,
     sender: _InMemorySender | None = None,
     caps: ReplyCaps | None = None,
+    pdf_fetcher: Any = None,
 ) -> ReplyHandler:
     return ReplyHandler(
         inbox=inbox,
@@ -108,6 +110,7 @@ def _make_handler(
         links=_FakeLinks(),
         caps=caps or ReplyCaps(per_sub=2, global_daily=5),
         transient_errors=(sqlite3.OperationalError, requests.RequestException),
+        pdf_fetcher=pdf_fetcher,
     )
 
 
@@ -190,3 +193,68 @@ def test_cap_reached_smtp_failed_transient_and_terminal_outcomes():
     handler_err = _make_handler(inbox=inbox4, subscribers=subs, replies=replies4)
     assert handler_err.poll_once(now=now) == [ReplyOutcome.TERMINAL_ERROR]
     assert replies4.is_processed("m-err")
+
+
+def test_reply_handler_attaches_cc_papers_and_degrades_failures():
+    class _FakeFetcher:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def fetch(self, arxiv_id: str, budget: AttachmentBudget) -> PdfDownloadResult:
+            self.calls.append(arxiv_id)
+            if arxiv_id == "2611.00001":
+                data = b"%PDF-1.5\nok"
+                budget.consume(len(data))
+                return PdfDownloadResult(ok=True, filename="2611.00001.pdf", data=data)
+            raise RuntimeError("boom")
+
+    now = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+    sub = Subscriber(id=1, email="ana@example.com")
+    snapshot = [
+        {
+            "arxiv_id": "2611.00001",
+            "title": "CC Paper",
+            "authors": ["Ada"],
+            "license": "http://creativecommons.org/licenses/by/4.0/",
+        },
+        {
+            "arxiv_id": "2611.00002",
+            "title": "Non-CC Paper",
+            "authors": ["Bob"],
+            "license": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
+        },
+        {
+            "arxiv_id": "2611.00003",
+            "title": "Broken Fetch Paper",
+            "authors": ["Cid"],
+            "license": "http://creativecommons.org/publicdomain/zero/1.0/",
+        },
+    ]
+    subs = _FakeSubscribers({"ana@example.com": sub}, {1: snapshot})
+    inbox = _InMemoryInbox()
+    inbox.add("m-mix", "ana@example.com", "1 2 3")
+    sender = _InMemorySender()
+    fetcher = _FakeFetcher()
+
+    # Capture attachments passed at send time since ReplyHandler clears the list afterwards.
+    captured_attachments: list[Any] = []
+    orig_send = sender.send
+
+    def _recording_send(**kwargs: Any) -> None:
+        captured_attachments.append(list(kwargs.get("attachments") or []))
+        orig_send(**kwargs)
+
+    sender.send = _recording_send  # type: ignore[method-assign]
+
+    handler = _make_handler(inbox=inbox, subscribers=subs, sender=sender, pdf_fetcher=fetcher)
+    assert handler.poll_once(now=now) == [ReplyOutcome.REPLIED]
+    assert fetcher.calls == ["2611.00001", "2611.00003"]
+    assert captured_attachments == [[("2611.00001.pdf", b"%PDF-1.5\nok")]]
+
+    sent_papers = sender.outbox[0]["papers"]
+    assert sent_papers[0]["delivery"] == "attached"
+    assert sent_papers[0]["license_uri"] == "https://creativecommons.org/licenses/by/4.0/"
+    assert sent_papers[1]["delivery"] == "link"
+    assert sent_papers[1]["link_reason"] == "license"
+    assert sent_papers[2]["delivery"] == "link"
+    assert sent_papers[2]["link_reason"] == "network_error"

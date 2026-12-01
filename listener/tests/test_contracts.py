@@ -19,7 +19,14 @@ def test_listener_reads_digest_papers_json_contract(tmp_path, monkeypatch):
             "title": "Contract Paper",
             "authors": ["A. Author"],
             "pdf_url": "https://arxiv.org/pdf/2611.00001",
-        }
+            "license": "http://creativecommons.org/licenses/by/4.0/",
+        },
+        {
+            "arxiv_id": "2611.00002",
+            "title": "Legacy Snapshot Paper",
+            "authors": ["B. Author"],
+            "pdf_url": "https://arxiv.org/pdf/2611.00002",
+        },
     ]
     with sqlite3.connect(db_path) as c:
         c.executescript(
@@ -39,11 +46,20 @@ def test_listener_reads_digest_papers_json_contract(tmp_path, monkeypatch):
         )
 
     snapshot = subscriber_repo.get_last_digest_for(1)
-    selected = select_papers([1], snapshot)
+    selected = select_papers([1, 2], snapshot)
     assert selected == [
         {
             "number": 1,
             "title": "Contract Paper",
             "arxiv_id": "2611.00001",
-        }
+            "authors": ["A. Author"],
+            "license": "http://creativecommons.org/licenses/by/4.0/",
+        },
+        {
+            "number": 2,
+            "title": "Legacy Snapshot Paper",
+            "arxiv_id": "2611.00002",
+            "authors": ["B. Author"],
+            "license": "",
+        },
     ]

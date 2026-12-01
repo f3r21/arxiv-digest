@@ -3,10 +3,14 @@ THE DAILY ABSTRACT
 
 Your papers.
 
-You asked for {{ numbers_pretty }}. {{ 'Here is the link' if papers|length == 1 else 'Here are the links' }}: the arXiv page and the PDF of each one.
+{% if attached_count == 0 %}You asked for {{ numbers_pretty }}. {{ 'Here is the link' if papers|length == 1 else 'Here are the links' }}: the arXiv page and the PDF of each one.{% elif link_only_count == 0 %}You asked for {{ numbers_pretty }}. {{ 'The PDF is attached below' if papers|length == 1 else 'The PDFs are attached below' }}, along with {{ 'its arXiv link' if papers|length == 1 else 'their arXiv links' }}.{% else %}You asked for {{ numbers_pretty }}. Papers with a Creative Commons license that fit within the 20 MB email budget are attached as PDFs; the rest are provided as direct arXiv links.{% endif %}
 
 {% for p in papers %}
 {{ "%02d"|format(p.number) }}  {{ p.title }}
+{% if p.authors %}    Authors:  {{ p.authors | authors_short }}
+{% endif %}{% if p.delivery == "attached" %}    Status:   PDF attached ({{ p.attachment_filename }})
+{% else %}    Status:   Link only ({{ p.link_reason_text }})
+{% endif %}    License:  {{ p.license_label }}{% if p.license_uri %} ({{ p.license_uri }}){% endif %}
     Abstract: https://arxiv.org/abs/{{ p.arxiv_id }}
     PDF:      https://arxiv.org/pdf/{{ p.arxiv_id }}
 {% endfor %}

@@ -23,6 +23,7 @@ ARCHIVE_PAPER_FIELDS = (
     "categories",
     "published",
     "pdf_url",
+    "license",
 )
 
 
@@ -97,6 +98,7 @@ class ArchiveWriter:
                                     "categories": list(p.get("categories") or []),
                                     "published": p.get("published", ""),
                                     "pdf_url": p.get("pdf_url", ""),
+                                    "license": str(p.get("license") or ""),
                                 }
                                 for p in papers_in_cat
                             ],

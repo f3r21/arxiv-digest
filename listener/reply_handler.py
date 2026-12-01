@@ -13,6 +13,12 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 from inbox import InboxBackend
+from pdf_downloader import (
+    AttachmentBudget,
+    PdfDownloadResult,
+    classify_license,
+    safe_pdf_filename,
+)
 from reply_parser import parse_reply
 from subscriber_repo import Subscriber
 
@@ -58,6 +64,10 @@ class RepliesStore(Protocol):
     ) -> int: ...
 
 
+class PdfFetcher(Protocol):
+    def fetch(self, arxiv_id: str, budget: AttachmentBudget) -> PdfDownloadResult: ...
+
+
 class ReplySender(Protocol):
     def send(
         self,
@@ -67,6 +77,7 @@ class ReplySender(Protocol):
         papers: list[dict[str, Any]],
         manage_url: str | None,
         unsubscribe_url: str | None,
+        attachments: list[tuple[str, bytes]] | None = None,
     ) -> None: ...
 
 
@@ -89,6 +100,8 @@ def select_papers(
             "number": n,
             "title": p.get("title", ""),
             "arxiv_id": p.get("arxiv_id", ""),
+            "authors": list(p.get("authors") or []),
+            "license": str(p.get("license") or ""),
         })
     return out
 
@@ -112,6 +125,7 @@ class ReplyHandler:
         links: LinksBuilder,
         caps: ReplyCaps,
         transient_errors: tuple[type[BaseException], ...],
+        pdf_fetcher: PdfFetcher | None = None,
     ) -> None:
         self._inbox = inbox
         self._subscribers = subscribers
@@ -120,6 +134,51 @@ class ReplyHandler:
         self._links = links
         self._caps = caps
         self._transient_errors = transient_errors
+        self._pdf_fetcher = pdf_fetcher
+
+    def _prepare_deliveries(
+        self, papers: list[dict[str, Any]]
+    ) -> list[tuple[str, bytes]]:
+        """Classify licenses and fetch attachable PDFs within the per-email budget."""
+        budget = AttachmentBudget()
+        attachments: list[tuple[str, bytes]] = []
+        for paper in papers:
+            lic = classify_license(paper.get("license"))
+            paper["license_label"] = lic.label
+            paper["license_uri"] = lic.canonical_uri
+            if not lic.attachable:
+                paper["delivery"] = "link"
+                paper["attachment_filename"] = None
+                paper["link_reason"] = "license"
+                continue
+            if self._pdf_fetcher is None:
+                paper["delivery"] = "link"
+                paper["attachment_filename"] = None
+                paper["link_reason"] = "unavailable"
+                continue
+            try:
+                res = self._pdf_fetcher.fetch(paper["arxiv_id"], budget)
+            except Exception as exc:
+                logger.warning(
+                    "WARN: unexpected pdf fetch error for %s: %s",
+                    paper["arxiv_id"],
+                    type(exc).__name__,
+                )
+                res = PdfDownloadResult(
+                    ok=False,
+                    filename=safe_pdf_filename(paper["arxiv_id"]),
+                    reason="network_error",
+                )
+            if res.ok and res.data is not None:
+                paper["delivery"] = "attached"
+                paper["attachment_filename"] = res.filename
+                paper["link_reason"] = None
+                attachments.append((res.filename, res.data))
+            else:
+                paper["delivery"] = "link"
+                paper["attachment_filename"] = None
+                paper["link_reason"] = res.reason or "network_error"
+        return attachments
 
     def _finish(self, msg_id: str) -> None:
         self._replies.mark_processed(msg_id)
@@ -186,6 +245,7 @@ class ReplyHandler:
             self._finish(msg_id)
             return ReplyOutcome.OUT_OF_RANGE
 
+        attachments = self._prepare_deliveries(papers)
         try:
             self._sender.send(
                 to_addr=sub.email,
@@ -193,6 +253,7 @@ class ReplyHandler:
                 papers=papers,
                 manage_url=self._links.manage_url(sub.id),
                 unsubscribe_url=self._links.unsubscribe_url(sub.id),
+                attachments=attachments or None,
             )
         except (smtplib.SMTPException, OSError) as exc:
             # Terminal: retrying every poll could resend or loop forever on a rejection.
@@ -204,6 +265,8 @@ class ReplyHandler:
             )
             self._finish(msg_id)
             return ReplyOutcome.SMTP_FAILED
+        finally:
+            attachments.clear()
 
         try:
             self._replies.record_reply_sent(msg_id, sub.id, now)

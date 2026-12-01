@@ -23,6 +23,7 @@ from db import (
 )
 from email_sender import send_reply
 from inbox import InboxBackend, create_backend
+from pdf_downloader import PdfDownloader
 from reply_handler import ReplyCaps, ReplyHandler, ReplyOutcome
 from subscriber_repo import Subscriber, find_by_email, get_last_digest_for
 from tokens import build_manage_url, build_unsubscribe_url
@@ -77,6 +78,7 @@ class _SenderAdapter:
         papers: list[dict[str, Any]],
         manage_url: str | None,
         unsubscribe_url: str | None,
+        attachments: list[tuple[str, bytes]] | None = None,
     ) -> None:
         send_reply(
             to_addr=to_addr,
@@ -84,6 +86,7 @@ class _SenderAdapter:
             papers=papers,
             manage_url=manage_url,
             unsubscribe_url=unsubscribe_url,
+            attachments=attachments,
         )
 
 
@@ -100,19 +103,21 @@ def poll_once(backend: InboxBackend, now: datetime | None = None) -> int:
 
     Returns the number of failures / messages left for retry.
     """
-    handler = ReplyHandler(
-        inbox=backend,
-        subscribers=_SubscriberAdapter(),
-        replies=_RepliesAdapter(),
-        sender=_SenderAdapter(),
-        links=_LinksAdapter(),
-        caps=ReplyCaps(
-            per_sub=REPLY_DAILY_CAP_PER_SUB,
-            global_daily=REPLY_DAILY_CAP_GLOBAL,
-        ),
-        transient_errors=TRANSIENT_ERRORS,
-    )
-    outcomes = handler.poll_once(now=now)
+    with PdfDownloader() as pdf_fetcher:
+        handler = ReplyHandler(
+            inbox=backend,
+            subscribers=_SubscriberAdapter(),
+            replies=_RepliesAdapter(),
+            sender=_SenderAdapter(),
+            links=_LinksAdapter(),
+            caps=ReplyCaps(
+                per_sub=REPLY_DAILY_CAP_PER_SUB,
+                global_daily=REPLY_DAILY_CAP_GLOBAL,
+            ),
+            transient_errors=TRANSIENT_ERRORS,
+            pdf_fetcher=pdf_fetcher,
+        )
+        outcomes = handler.poll_once(now=now)
     return sum(
         1
         for o in outcomes

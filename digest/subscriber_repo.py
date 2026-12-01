@@ -88,7 +88,11 @@ def record_delivery(
     connection and one commit, so either both land or neither does.
     Returns False when the subscriber no longer exists or is unsubscribed.
     """
-    payload = json.dumps(papers, ensure_ascii=False)
+    normalized_papers = [
+        {**p, "license": str(p.get("license") or "")}
+        for p in papers
+    ]
+    payload = json.dumps(normalized_papers, ensure_ascii=False)
     with _conn() as c:
         c.execute("BEGIN IMMEDIATE")
         row = c.execute(

@@ -76,3 +76,42 @@ def test_html_reply_escapes_titles_and_text_reply_keeps_them_raw(
     assert "Bounds for p&lt;1 &amp; q&gt;2" in html
     assert "p<1" not in html
     assert "Bounds for p<1 & q>2" in text
+
+
+def test_reply_flow_attaches_cc_paper_via_main_poll_once(
+    inbox, smtp, add_subscriber, monkeypatch
+):
+    from pdf_downloader import PdfDownloadResult
+
+    class _FakeDownloader:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+        def fetch(self, arxiv_id, budget):
+            data = b"%PDF-1.5\nfake"
+            budget.consume(len(data))
+            return PdfDownloadResult(ok=True, filename=f"{arxiv_id}.pdf", data=data)
+
+    monkeypatch.setattr(main, "PdfDownloader", _FakeDownloader)
+
+    cc_paper = make_paper("2411.00001", "Open Paper")
+    cc_paper["license"] = "http://creativecommons.org/licenses/by/4.0/"
+    non_cc_paper = make_paper("2411.00002", "Restricted Paper")
+    non_cc_paper["license"] = "http://arxiv.org/licenses/nonexclusive-distrib/1.0/"
+
+    add_subscriber("ana@example.com", [cc_paper, non_cc_paper])
+    inbox.add("m1", "ana@example.com", "1 2")
+
+    assert main.poll_once(inbox) == 0
+    assert len(smtp.outbox) == 1
+    sent = smtp.outbox[0]
+    atts = list(sent.iter_attachments())
+    assert len(atts) == 1
+    assert atts[0].get_filename() == "2411.00001.pdf"
+    assert atts[0].get_payload(decode=True) == b"%PDF-1.5\nfake"
+    text, html = _bodies(sent)
+    assert "CC BY 4.0" in html
+    assert "arXiv non-exclusive license" in text
