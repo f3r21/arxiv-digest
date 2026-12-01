@@ -32,8 +32,8 @@ Cinco servicios en dev (`docker-compose.yml`; cuatro en prod sin `mailhog`):
                                        +---------------+
                                               ^   subscribers.db
                                               |
-   arXiv API ---HTTP--->  +---------------+ --+
-   (export)               |    digest     | --> MyMemory (in-process + SQLite cache)
+   arXiv RSS --HTTPS--->  +---------------+ --+
+   (rss.arxiv.org/rss)    |    digest     | --> MyMemory (in-process + SQLite cache)
                           |  scheduler    |
                           +---------------+
                                 |  SMTP
@@ -44,7 +44,7 @@ Cinco servicios en dev (`docker-compose.yml`; cuatro en prod sin `mailhog`):
                          +-----------+
                                 ^
                         +-----------+  <-- poll inbox API ---/
-                        |  listener | --SMTP (reply + links)-> sender real
+                        |  listener | --SMTP (PDF CC/CC0 o enlaces)-> sender real
                         +-----------+
 ```
 
@@ -54,15 +54,20 @@ Cinco servicios en dev (`docker-compose.yml`; cuatro en prod sin `mailhog`):
   con token (válido 48 h).
 - **caddy** — reverse proxy con HTTPS automático. En producción obtiene cert
   de Let's Encrypt; en dev (`SUBSCRIPTIONS_DOMAIN=localhost`) usa CA interno.
-- **digest** — cada día lista los suscriptores activos, hace **una sola**
-  consulta a arXiv con la unión de categorías, aplica filtro + dedup +
-  traducción in-process (`digest/translation.py` con caché SQLite WAL y
-  *provider seam* hacia [MyMemory](https://mymemory.translated.net/doc/spec.php))
-  y envía un email por suscriptor con `List-Unsubscribe` personalizado.
+- **digest** — cada día lista los suscriptores activos, consulta los feeds
+  RSS por categoría de arXiv (`https://rss.arxiv.org/rss/{cat}` con
+  `requests` + `xml.etree.ElementTree`, delay de 3 s entre feeds, sin
+  `feedparser`), deduplica por `arxiv_id`, aplica filtro + traducción
+  in-process (`digest/translation.py` con caché SQLite WAL y *provider seam*
+  hacia [MyMemory](https://mymemory.translated.net/doc/spec.php)) y envía un
+  email por suscriptor con `List-Unsubscribe` personalizado.
 - **listener** — hace polling al inbox configurado; cuando ve un reply,
   resuelve el `From` contra la tabla de suscriptores, busca el snapshot
-  per-usuario y le devuelve enlaces a los PDFs al sender. Mensajes de senders
-  desconocidos se descartan con log.
+  per-usuario y devuelve los papers pedidos: adjunta el PDF **solo** para
+  papers con licencia Creative Commons / CC0 (topes: **10 MiB por PDF** y
+  **20 MiB totales** por respuesta) y degrada a enlaces directos con
+  atribución para el resto. Mensajes de senders desconocidos se descartan
+  con log.
 - **mailhog** — servidor SMTP de prueba con interfaz web; hace de buzón en
   dev. **No se expone a internet** (puertos sólo en `127.0.0.1`).
 
@@ -109,7 +114,8 @@ docker compose up -d --build
 docker compose ps
 ```
 
-Los seis servicios deben aparecer `healthy`/`running`. URLs útiles:
+Los 5 servicios en dev (`docker-compose.yml`, incluyendo `mailhog`; 4 en prod
+con `docker-compose.prod.yml`) deben aparecer `healthy`/`running`. URLs útiles:
 
 - Formulario de suscripción: `https://localhost` (cert autofirmado en dev;
   acepta el warning del navegador la primera vez).
@@ -140,14 +146,17 @@ pero puedes dispararlo cuando quieras:
 docker compose exec digest python -c "from main import run_digest; run_digest()"
 ```
 
-Hace **una sola** consulta a arXiv con la unión de categorías de todos los
+Consulta los feeds RSS por categoría de arXiv (`https://rss.arxiv.org/rss/{cat}`,
+3 s de delay entre categorías) con la unión de categorías de todos los
 suscriptores activos y manda un email personalizado a cada uno.
 
 ## Probar el flujo de reply (digest -> PDFs)
 
 Cuando respondes el digest con números de paper, el listener identifica al
-suscriptor por tu `From`, lee tu snapshot personal del último digest y te
-devuelve enlaces a los PDFs.
+suscriptor por tu `From`, lee tu snapshot personal del último digest, adjunta
+el PDF para los papers con licencia Creative Commons / CC0 (topes: 10 MiB por
+PDF, 20 MiB totales por respuesta) y degrada a enlaces directos con atribución
+para el resto.
 
 ### Opción A — desde la interfaz de MailHog
 
@@ -157,8 +166,8 @@ devuelve enlaces a los PDFs.
 3. Asegúrate que `From: a@local` (el email con el que te suscribiste).
 4. En el cuerpo escribe los números, por ejemplo: `quiero los papers 1, 3 y 5`.
 5. **Send**. En ~30 s aparece un email `Re: ...` dirigido a `a@local` con los
-   enlaces a los PDFs. Replies de senders no suscritos se descartan (revisa los
-   logs del listener: `docker compose logs listener`).
+   PDFs CC/CC0 adjuntos o los enlaces directos. Replies de senders no suscritos
+   se descartan (revisa los logs del listener: `docker compose logs listener`).
 
 ### Opción B — con el helper `tools/send_test_reply.py`
 
@@ -271,7 +280,9 @@ listener la lee por API y te manda enlaces a los PDFs.
 Para que Gmail no te marque como spam:
 
 - En Resend/Brevo verifica el dominio del `FROM_ADDR` con DKIM + SPF.
-- Publica un registro DMARC: `v=DMARC1; p=none; rua=mailto:tu@correo.com`.
+- Publica un registro DMARC: `v=DMARC1; p=none` (omití `rua=mailto:...` salvo
+  que uses un servicio DMARC dedicado que publique el registro de autorización
+  externa requerido por RFC 7489).
 - El digest ya manda `List-Unsubscribe` y `List-Unsubscribe-Post` para
   cumplir con [Gmail bulk sender requirements](https://support.google.com/a/answer/14229414).
 
@@ -294,40 +305,44 @@ docker compose down -v    # ademas borra los volumenes (estado limpio)
 
 ## Troubleshooting
 
-- **El digest trae 0 papers / `429`**: `export.arxiv.org` aplica rate-limit por
-  IP y puede bloquear varios minutos. Espera y reintenta, o amplía tus
+- **El digest trae 0 papers / `429`**: `rss.arxiv.org` aplica rate-limit por
+  IP y puede devolver `429` o `5xx` (el cliente espera 3 s entre categorías y
+  reintenta con backoff). Espera y reintenta, o amplía tus
   categorías/keywords desde `/manage`. Para una demostración, dispara el digest **con antelación**
   para que el email ya esté en MailHog.
 - **Puertos ocupados**: si algo ya usa el `1025` o el `8025`, cámbialos en
   `docker-compose.yml` (por ejemplo a `11025:1025` y `18025:8025`).
-- **Nota técnica**: el cliente usa `https://export.arxiv.org`; el endpoint
-  `http://` hace redirect 301 que `feedparser` no sigue. No lo cambies a `http`.
+- **Nota técnica**: el cliente usa `https://rss.arxiv.org/rss/{cat}` vía
+  `requests` + `ElementTree` (sin `feedparser`).
 
 ## Estructura del repo
 
 ```
 arxiv-digest/
-├── docker-compose.yml      # orquesta los 6 servicios
-├── .env.example            # plantilla de envs (copiar a .env)
+├── docker-compose.yml      # orquesta los 5 servicios en dev (incluye mailhog)
+├── docker-compose.prod.yml # 4 servicios en prod (450M RAM total, sin mailhog)
+├── .env.example            # plantilla de envs dev (copiar a .env)
+├── .env.prod.example       # plantilla de envs prod (copiar a .env.prod)
 ├── .gitattributes          # normaliza fin de linea (LF)
 ├── caddy/
 │   └── Caddyfile           # reverse proxy + HTTPS automatico
 ├── subscriptions/          # servicio de suscripciones (FastAPI)
 │   ├── Dockerfile
 │   ├── requirements.txt
-│   ├── main.py             # endpoints /, /subscribe, /confirm, /unsubscribe
+│   ├── main.py             # endpoints /, /subscribe, /confirm, /manage, /unsubscribe
 │   ├── db.py               # owner de subscribers.db
-│   ├── tokens.py           # firmas itsdangerous (confirm 48h, unsub)
+│   ├── tokens.py           # firmas itsdangerous (confirm 48h, manage, unsub)
 │   ├── email_outbound.py   # SMTP de confirmacion
 │   ├── categories_catalog.py
 │   ├── arxiv_categories.json
-│   ├── templates/          # form.html, confirm_*.html, email_confirm.*
+│   ├── templates/          # form.html, confirm_*.html, manage.html, email_confirm.*
 │   └── static/             # app.css, app.js (buscador client-side)
 ├── digest/                 # servicio digest (per-subscriber)
 │   ├── Dockerfile
 │   ├── requirements.txt
+│   ├── main.py             # scheduler + healthcheck + catch-up
 │   ├── daily_issue.py      # orquestación del issue diario
-│   ├── arxiv_client.py     # consulta la API de arXiv
+│   ├── arxiv_client.py     # ingesta RSS por categoría (requests + ElementTree)
 │   ├── filter_engine.py    # aplica keywords/authors per-subscriber
 │   ├── translation.py      # traducción EN->ES + caché SQLite + adapter
 │   ├── archive_writer.py   # escribe ediciones públicas y preview
@@ -339,17 +354,26 @@ arxiv-digest/
 ├── listener/               # servicio listener multi-subscriber
 │   ├── Dockerfile
 │   ├── requirements.txt
-│   ├── main.py             # poll + sender lookup
+│   ├── main.py             # poll loop + inbox guard + heartbeat
+│   ├── reply_handler.py    # orquestación de replies, caps e idempotencia
+│   ├── pdf_downloader.py   # descarga segura de PDFs CC/CC0 (10 MiB/PDF, 20 MiB/reply)
 │   ├── subscriber_repo.py  # find_by_email, get_last_digest_for
 │   ├── inbox/              # backends de inbox (mailhog | mailsac)
 │   │   ├── base.py         # Protocol comun
 │   │   ├── mailhog.py      # cliente HTTP de MailHog
 │   │   └── mailsac.py      # cliente REST de Mailsac
 │   ├── reply_parser.py     # extrae numeros del reply
-│   ├── email_sender.py     # responde con enlaces
-│   └── db.py               # SQLite de idempotencia
+│   ├── email_sender.py     # responde con PDFs CC/CC0 adjuntos o enlaces
+│   ├── mailer.py           # seam Mailer + SmtpMailer
+│   ├── tokens.py           # firma URLs manage + unsubscribe
+│   ├── db.py               # SQLite de idempotencia
+│   └── templates/reply.txt|.html
 ├── tools/
-│   ├── send_test_reply.py    # helper para probar el flujo de reply
+│   ├── build_and_push.sh        # build + push de las 3 imagenes custom
+│   ├── deploy.sh                # pull + up en VM de produccion
+│   ├── backup_local.sh          # snapshot SQLite WAL + rotacion 7 dias
+│   ├── backup_drive.sh          # upload a Google Drive via rclone (30 dias)
+│   ├── send_test_reply.py       # helper para probar el flujo de reply
 │   └── build_arxiv_categories.py  # refresca arxiv_categories.json
 ├── data/                   # estado en runtime (no versionado)
 └── pdfs/                   # PDFs temporales (no versionado)

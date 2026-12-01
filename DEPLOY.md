@@ -195,8 +195,11 @@ Puede tardar de 1 a 10 min.
 ## 5. (Opcional) Inbox para replies con Mailsac
 
 Si querés que los suscriptores puedan responder con números y recibir los
-enlaces de esos papers (`arxiv.org/abs/<id>` y `arxiv.org/pdf/<id>`; por ahora
-no se adjuntan PDFs hasta guardar la licencia de cada paper):
+papers pedidos: el listener adjunta el PDF **solo** para papers con licencia
+Creative Commons / CC0 (topes: **10 MiB por PDF** y **20 MiB totales** por
+respuesta) y degrada a enlaces directos (`arxiv.org/abs/<id>` y
+`arxiv.org/pdf/<id>`) con atribución cuando la licencia es no exclusiva,
+desconocida o excede el presupuesto de tamaño:
 
 1. `mailsac.com` → signup → **Inboxes** → reservar uno (ej.
    `arxiv-replies@mailsac.com`). Tiene que quedar **reservado por tu cuenta**
@@ -344,7 +347,9 @@ práctica los topes por destinatario y las supresiones (el HMAC cambia).
 ```
 
 El script valida que `.env.prod` no tenga placeholders, hace
-`docker compose pull` (descarga las 4 imágenes desde Docker Hub), luego
+`docker compose pull` (descarga las **3 imágenes custom** `subscriptions`,
+`digest` y `listener` más `caddy:2-alpine` desde Docker Hub; 4 contenedores en
+prod con límites totales de `450M` RAM en `docker-compose.prod.yml`), luego
 `up -d`, espera healthchecks y muestra status + URLs. **Sin build en la VM**
 — por eso es rápido (~1-3 min vs 10-15 min de build directo).
 
@@ -402,9 +407,12 @@ Si necesitás que el pin sobreviva futuros `./tools/deploy.sh` sin env var, defi
    Si arXiv te bloquea (`fetched 0 papers`), esperá unas horas o probá con
    menos categorías. Para la demo, dispará con horas de antelación.
 
-5. **Reply→enlaces**: responder el digest desde el Gmail con "1 3 5". El
-   listener (poll cada 35 min en prod) levanta el reply de Mailsac y te
-   responde con los enlaces abs/pdf de esos papers (sin adjuntos).
+5. **Reply→PDFs/enlaces**: responder el digest desde el Gmail con "1 3 5". El
+   listener (poll cada 35 min en prod) levanta el reply de Mailsac, adjunta el
+   PDF para los papers con licencia Creative Commons / CC0 (topes: 10 MiB por
+   PDF, 20 MiB totales por respuesta) y degrada a enlaces directos
+   (`arxiv.org/abs/<id>` y `arxiv.org/pdf/<id>`) con atribución para licencias
+   no exclusivas, desconocidas o fuera de presupuesto.
 
 ---
 
@@ -431,7 +439,7 @@ Creá **4 checks** gratuitos en [healthchecks.io](https://healthchecks.io) y car
 
 | Variable | Qué monitorea | Cuándo pingea |
 |---|---|---|
-| `HEALTHCHECK_URL` | Digest diario (`digest/main.py`) | `/start`, `ok` o `/fail` en cada corrida (`0 7 * * *`, grace `25h`) |
+| `HEALTHCHECK_URL` | Digest diario (`digest/main.py`) | `/start`, `ok` o `/fail` en cada corrida (`0 7 * * *`, grace `25h`; incluye `quota_exceeded=1` ante errores SMTP de cuota/rate-limit) |
 | `HEALTHCHECK_URL_LISTENER` | Listener de replies (`listener/main.py`) | Al terminar cada poll sin errores (`period = POLL_INTERVAL_S`, grace `>= 2 × POLL_INTERVAL_S`) |
 | `BACKUP_HEALTHCHECK_URL` | Backup local (`tools/backup_local.sh`) | Tras completar snapshot + `PRAGMA integrity_check` (diario, grace `25h`) |
 | `BACKUP_DRIVE_HEALTHCHECK_URL` | Backup off-VM (`tools/backup_drive.sh`) | Tras subir el `.tar.gz` a Google Drive (diario, grace `25h`) |
@@ -452,7 +460,7 @@ Slide simple:
 - Título: "arxiv-digest - suscribite"
 - QR centrado, grande
 - URL como texto debajo (por si el QR no scaneo)
-- "Elegí tus categorías arXiv. Recibís un digest diario, podés responder con números y te llegan los enlaces a los PDFs."
+- "Elegí tus categorías arXiv. Recibís un digest diario, podés responder con números y te llegan los PDFs (CC/CC0 adjuntos o enlace directo)."
 
 Plan B: si arXiv blockea durante la demo, dispará un `run_digest` con papers
 mockeados igual que hiciste en testing (override de `fetch_papers`).
@@ -468,10 +476,14 @@ docker compose -f docker-compose.prod.yml logs caddy | grep -i acme
 Causas comunes: DNS no propagado (`dig` tu dominio), puertos 80/443 cerrados
 en Oracle Security List o iptables, dominio con typo en `.env.prod`.
 
-**Resend rechaza emails.**
+**Resend rechaza emails / Alerta de cuota SMTP.**
 - Verificar que el dominio está `Verified` en Resend dashboard.
 - Verificar que `FROM_ADDR=digest@TU-DOMINIO` (no el sandbox `onboarding@resend.dev`).
-- Plan free: 100/día — chequear cuota.
+- Plan free: **100 emails/día** (~70–90 suscriptores diarios dejando margen para
+  confirmaciones y replies). Si `digest` recibe un error SMTP `429` o
+  `450`/`451`/`452`/`550` de cuota/rate-limit, aborta el envío restante y envía
+  un ping `/fail` a `HEALTHCHECK_URL` con cuerpo `quota_exceeded=1` para
+  disparar la alerta en Healthchecks.io.
 
 **No llega el email de confirmación.**
 ```bash
@@ -513,7 +525,7 @@ free -h
 **Update del código** (después de cambiar algo en tu laptop).
 ```bash
 # en tu laptop
-./tools/build_and_push.sh        # rebuild + push de las 4 imágenes
+./tools/build_and_push.sh        # rebuild + push de las 3 imágenes custom (subscriptions, digest, listener)
 # en la VM (SSH)
 cd ~/arxiv-digest
 ./tools/deploy.sh --git-pull     # git pull (para refrescar compose/Caddyfile) + pull imágenes + up
