@@ -114,9 +114,14 @@ class _RepoAdapter:
 
 class _SenderAdapter:
     def send(
-        self, subscriber: SubscriberView, papers: list[dict[str, Any]], issue: int
+        self,
+        subscriber: SubscriberView,
+        papers: list[dict[str, Any]],
+        issue: int,
+        *,
+        omitted: int = 0,
     ) -> None:
-        send_digest_to(subscriber, papers, issue)
+        send_digest_to(subscriber, papers, issue, omitted=omitted)
 
 
 class _HealthcheckAdapter:
@@ -156,7 +161,6 @@ def run_digest(*, allow_deferred_retry: bool = False) -> IssueReport:
         archive=archive,
         healthcheck=_HealthcheckAdapter(),
         translator=translator,
-        select_fn=_papers_for_subscriber,
         max_results=ARXIV_MAX_RESULTS,
         seed_subscriber_id=SEED_SUBSCRIBER_ID,
         retention_days=SEEN_RETENTION_DAYS,

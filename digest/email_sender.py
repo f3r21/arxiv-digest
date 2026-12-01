@@ -71,6 +71,7 @@ def compose_digest_message(
     papers: list[dict[str, Any]],
     issue: int,
     *,
+    omitted: int = 0,
     from_addr: str | None = None,
     reply_to: str | None = None,
     subscriptions_domain: str | None = None,
@@ -99,7 +100,7 @@ def compose_digest_message(
         "date": date.today().strftime("%A, %d %b %Y"),  # weekday + date editorial
         "date_iso": date.today().isoformat(),  # for read time / archive links
         "papers": papers,
-        "omitted": 0,
+        "omitted": max(0, omitted),
         "category_label": ", ".join(subscriber.categories),
         "primary_category": primary_cat,
         "issue": issue,
@@ -136,9 +137,10 @@ def send_digest_to(
     issue: int,
     *,
     mailer: Mailer | None = None,
+    omitted: int = 0,
 ) -> None:
     """Renderiza y envia el digest a un solo suscriptor."""
-    msg = compose_digest_message(subscriber, papers, issue)
+    msg = compose_digest_message(subscriber, papers, issue, omitted=omitted)
     if mailer is not None:
         mailer.send(msg)
     else:

@@ -538,8 +538,8 @@ def test_mid_run_purge_leaves_zero_orphans_and_pings_ok(
 
     real_send = main.send_digest_to
 
-    def send_then_purge(sub, picked, issue):
-        real_send(sub, picked, issue)
+    def send_then_purge(sub, picked, issue, **kwargs):
+        real_send(sub, picked, issue, **kwargs)
         if sub.id == purged_id:
             # Mirror subscriptions/db.py purge_subscriber() landing before record_delivery().
             with sqlite3.connect(db_path) as c:
@@ -581,3 +581,20 @@ def test_mid_run_purge_leaves_zero_orphans_and_pings_ok(
     assert orphan_seen == 0
     assert kept_last == 1
     assert kept_seen == len(PAPERS)
+
+
+def test_run_digest_propagates_omitted_into_email(env):
+    with sqlite3.connect(env["tmp"] / "subscribers.db") as c:
+        c.execute(
+            "INSERT INTO subscribers (email, categories_json, max_papers) VALUES (?, ?, ?)",
+            ("capped@example.com", '["cs.DC"]', 1),
+        )
+
+    main.run_digest()
+
+    assert len(FakeSMTP.sent) == 1
+    msg = FakeSMTP.sent[0]
+    text_body = msg.get_body(preferencelist=("plain",)).get_content()
+    html_body = msg.get_body(preferencelist=("html",)).get_content()
+    assert "(+ 1 papers omitidos.)" in text_body
+    assert "+ 1 papers omitidos." in html_body

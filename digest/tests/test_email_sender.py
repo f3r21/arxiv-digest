@@ -225,3 +225,45 @@ def test_view_in_browser_url_uses_utc_date_when_local_date_is_behind(monkeypatch
     assert expected_url in html_body
     assert expected_url in text_body
     assert "/archive/cs.LG/2026-11-30" not in html_body
+
+
+def test_compose_and_send_render_omitted_count(monkeypatch):
+    sent = []
+
+    class RecordingSMTP:
+        def __init__(self, host, port, timeout=None):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def send_message(self, msg):
+            sent.append(msg)
+
+    monkeypatch.setattr(email_sender.smtplib, "SMTP", RecordingSMTP)
+    monkeypatch.setattr(email_sender, "SMTP_USE_TLS", False)
+    monkeypatch.setattr(email_sender, "SMTP_USER", "")
+
+    sub = email_sender.SubscriberView(id=1, email="a@example.com", categories=["cs.DC"])
+    papers = [
+        {
+            "arxiv_id": "2611.00001",
+            "title": "T",
+            "abstract": "A",
+            "authors": ["Auth"],
+            "match_reason": "categoria",
+        }
+    ]
+
+    msg_zero = email_sender.compose_digest_message(sub, papers, issue=1, omitted=-2)
+    txt_zero, html_zero = _extract_bodies(msg_zero)
+    assert "papers omitidos" not in txt_zero
+    assert "papers omitidos" not in html_zero
+
+    email_sender.send_digest_to(sub, papers, issue=2, omitted=5)
+    txt_five, html_five = _extract_bodies(sent[0])
+    assert "(+ 5 papers omitidos.)" in txt_five
+    assert "+ 5 papers omitidos." in html_five

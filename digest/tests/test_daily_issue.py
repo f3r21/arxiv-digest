@@ -1,6 +1,7 @@
 """End-to-end tests for daily_issue.run_daily_issue with in-memory adapters."""
 
 import json
+import smtplib
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -8,7 +9,13 @@ from typing import Any
 
 import pytest
 from archive_writer import ArchiveWriter
-from daily_issue import IssueReport, run_daily_issue
+from daily_issue import (
+    IssueReport,
+    SelectionResult,
+    is_smtp_quota_error,
+    run_daily_issue,
+    select_papers_with_omitted,
+)
 from email_sender import SubscriberView
 from subscriber_repo import Subscriber
 
@@ -165,12 +172,21 @@ class _FakeArxiv:
 class _InMemorySender:
     def __init__(self, failing_emails: set[str] | None = None) -> None:
         self.sent: list[tuple[SubscriberView, list[dict[str, Any]], int]] = []
+        self.omitted_counts: list[int] = []
         self.failing = failing_emails or set()
 
-    def send(self, subscriber: SubscriberView, papers: list[dict[str, Any]], issue: int) -> None:
+    def send(
+        self,
+        subscriber: SubscriberView,
+        papers: list[dict[str, Any]],
+        issue: int,
+        *,
+        omitted: int = 0,
+    ) -> None:
         if subscriber.email in self.failing:
             raise OSError(f"550 refused {subscriber.email}")
         self.sent.append((subscriber, papers, issue))
+        self.omitted_counts.append(omitted)
 
 
 class _FakeTranslator:
@@ -322,3 +338,178 @@ def test_run_daily_issue_zero_matched_subscribers_still_records_archive(
     assert sender.sent == []
     assert (tmp_path / "archive" / "cs.DC").is_dir()
     assert hc.pings[-1][0] == "ok"
+
+
+def test_select_papers_with_omitted_ranks_and_counts_omitted():
+    sub = Subscriber(
+        id=1,
+        email="a@example.com",
+        categories=["cs.AI"],
+        keywords=["rag"],
+        max_papers=1,
+    )
+    candidates = [
+        {
+            "arxiv_id": "2611.00001",
+            "title": "Average Systems",
+            "abstract": "RAG helps.",
+            "authors": ["A"],
+            "categories": ["cs.AI"],
+            "published": _arxiv_ts(1),
+            "announce_type": "new",
+        },
+        {
+            "arxiv_id": "2611.00002",
+            "title": "RAG in Practice",
+            "abstract": "Details.",
+            "authors": ["B"],
+            "categories": ["cs.AI"],
+            "published": _arxiv_ts(2),
+            "announce_type": "cross",
+        },
+    ]
+    res = select_papers_with_omitted(
+        sub, candidates, lambda _sid, ids: set(ids)
+    )
+    assert isinstance(res, SelectionResult)
+    assert [p["arxiv_id"] for p in res.papers] == ["2611.00002"]
+    assert res.omitted == 1
+
+
+def test_run_daily_issue_propagates_omitted_to_sender(tmp_path):
+    store = _SqliteStore(tmp_path / "subscribers.db")
+    store.add_subscriber("one@example.com", ["cs.DC"], max_papers=1)
+    papers = [
+        {
+            "arxiv_id": "2611.00001",
+            "title": "Older",
+            "authors": ["A"],
+            "abstract": "Abs",
+            "categories": ["cs.DC"],
+            "published": _arxiv_ts(2),
+            "announce_type": "new",
+            "pdf_url": "https://arxiv.org/pdf/2611.00001",
+        },
+        {
+            "arxiv_id": "2611.00002",
+            "title": "Newer",
+            "authors": ["B"],
+            "abstract": "Abs",
+            "categories": ["cs.DC"],
+            "published": _arxiv_ts(1),
+            "announce_type": "new",
+            "pdf_url": "https://arxiv.org/pdf/2611.00002",
+        },
+    ]
+    sender = _InMemorySender()
+    report = run_daily_issue(
+        store=store,
+        arxiv=_FakeArxiv(papers),
+        sender=sender,
+        archive=ArchiveWriter(tmp_path / "archive", tmp_path / "preview.json"),
+        healthcheck=_FakeHealthcheck(),
+    )
+    assert report.status == "ok"
+    assert sender.omitted_counts == [1]
+    assert sender.sent[0][1][0]["arxiv_id"] == "2611.00002"
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected"),
+    [
+        (smtplib.SMTPResponseException(429, b"Too many requests"), True),
+        (smtplib.SMTPResponseException(450, b"Daily sending quota exceeded"), True),
+        (smtplib.SMTPResponseException(451, b"Rate limit exceeded"), True),
+        (smtplib.SMTPResponseException(452, b"Too many recipients"), True),
+        (smtplib.SMTPResponseException(550, b"Sending limit exceeded"), True),
+        (smtplib.SMTPResponseException(550, b"User unknown"), False),
+        (
+            smtplib.SMTPRecipientsRefused({"a@x.com": (550, b"Recipient refused")}),
+            False,
+        ),
+        (
+            smtplib.SMTPRecipientsRefused({"a@x.com": (450, b"ratelimit hit")}),
+            True,
+        ),
+        (OSError("550 quota exceeded"), False),
+    ],
+)
+def test_is_smtp_quota_error(exc, expected):
+    assert is_smtp_quota_error(exc) is expected
+
+
+def test_run_daily_issue_marks_quota_exceeded_without_leaking_email(
+    tmp_path, sample_papers, caplog
+):
+    store = _SqliteStore(tmp_path / "subscribers.db")
+    store.add_subscriber("secret-reader@example.com", ["cs.DC"])
+    hc = _FakeHealthcheck()
+
+    class _QuotaSender:
+        def send(
+            self,
+            subscriber: SubscriberView,
+            papers: list[dict[str, Any]],
+            issue: int,
+            *,
+            omitted: int = 0,
+        ) -> None:
+            raise smtplib.SMTPResponseException(
+                429, f"Rate limit for {subscriber.email}".encode()
+            )
+
+    with caplog.at_level("ERROR", logger="digest"):
+        report = run_daily_issue(
+            store=store,
+            arxiv=_FakeArxiv(sample_papers),
+            sender=_QuotaSender(),
+            archive=ArchiveWriter(tmp_path / "archive", tmp_path / "preview.json"),
+            healthcheck=hc,
+        )
+
+    assert report.status == "partial_failure"
+    assert report.quota_exceeded is True
+    assert hc.pings[-1][0] == "fail"
+    assert "quota_exceeded=1" in (hc.pings[-1][1] or "")
+    assert "SMTP quota/rate limit hit on sub id=1" in caplog.text
+    assert "secret-reader@example.com" not in caplog.text
+
+
+def test_run_daily_issue_aborts_remaining_sends_on_smtp_quota_error(
+    tmp_path, sample_papers
+):
+    store = _SqliteStore(tmp_path / "subscribers.db")
+    store.add_subscriber("first@example.com", ["cs.DC"])
+    store.add_subscriber("second@example.com", ["cs.DC"])
+    store.add_subscriber("third@example.com", ["cs.DC"])
+    hc = _FakeHealthcheck()
+    attempted: list[str] = []
+
+    class _QuotaOnSecondSender:
+        def send(
+            self,
+            subscriber: SubscriberView,
+            papers: list[dict[str, Any]],
+            issue: int,
+            *,
+            omitted: int = 0,
+        ) -> None:
+            attempted.append(subscriber.email)
+            if subscriber.email == "second@example.com":
+                raise smtplib.SMTPResponseException(450, b"Daily sending quota exceeded")
+
+    report = run_daily_issue(
+        store=store,
+        arxiv=_FakeArxiv(sample_papers),
+        sender=_QuotaOnSecondSender(),
+        archive=ArchiveWriter(tmp_path / "archive", tmp_path / "preview.json"),
+        healthcheck=hc,
+    )
+
+    assert attempted == ["first@example.com", "second@example.com"]
+    assert report.status == "partial_failure"
+    assert report.sent_count == 1
+    assert report.failed_count == 2
+    assert report.quota_exceeded is True
+    assert hc.pings[-1][0] == "fail"
+    assert "quota_exceeded=1" in (hc.pings[-1][1] or "")

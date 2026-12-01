@@ -6,6 +6,7 @@ filtering, deduplicated translation, SMTP delivery, and atomic persistence
 """
 
 import logging
+import smtplib
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -13,10 +14,57 @@ from typing import Any, Literal, Protocol
 
 from arxiv_client import ArxivFetchError, FetchResult
 from email_sender import SubscriberView
-from filter_engine import apply_filters
+from filter_engine import apply_filters, rank_papers
 from subscriber_repo import Subscriber
 
 logger = logging.getLogger("digest")
+
+_SMTP_QUOTA_CODES = frozenset({450, 451, 452, 550})
+_SMTP_QUOTA_INDICATORS = (
+    "quota",
+    "rate limit",
+    "ratelimit",
+    "too many",
+    "daily limit",
+    "sending limit",
+    "limit exceeded",
+    "exceeded",
+)
+
+
+def _decode_smtp_error(err: bytes | str) -> str:
+    if isinstance(err, bytes):
+        return err.decode("utf-8", errors="replace")
+    return str(err)
+
+
+def _is_quota_code_and_msg(code: int, msg: bytes | str) -> bool:
+    if code == 429:
+        return True
+    if code in _SMTP_QUOTA_CODES:
+        lowered = _decode_smtp_error(msg).lower()
+        return any(ind in lowered for ind in _SMTP_QUOTA_INDICATORS)
+    return False
+
+
+def is_smtp_quota_error(exc: BaseException) -> bool:
+    """Return True if exc is an SMTP quota or rate-limit response."""
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        return any(
+            _is_quota_code_and_msg(code, msg)
+            for code, msg in exc.recipients.values()
+        )
+    if isinstance(exc, smtplib.SMTPResponseException):
+        return _is_quota_code_and_msg(exc.smtp_code, exc.smtp_error)
+    return False
+
+
+@dataclass(frozen=True)
+class SelectionResult:
+    """Selected papers for a subscriber and count of omitted matched papers."""
+
+    papers: list[dict[str, Any]]
+    omitted: int
 
 
 @dataclass(frozen=True)
@@ -36,6 +84,7 @@ class IssueReport:
     failed_count: int
     total_papers_sent: int
     pruned_seen: int
+    quota_exceeded: bool = False
 
 
 class ArxivSource(Protocol):
@@ -59,7 +108,12 @@ class SubscriberStore(Protocol):
 
 class DigestSender(Protocol):
     def send(
-        self, subscriber: SubscriberView, papers: list[dict[str, Any]], issue: int
+        self,
+        subscriber: SubscriberView,
+        papers: list[dict[str, Any]],
+        issue: int,
+        *,
+        omitted: int = 0,
     ) -> None: ...
 
 
@@ -105,26 +159,38 @@ def filter_within_retention(
     return kept
 
 
+def select_papers_with_omitted(
+    sub: Subscriber,
+    candidates: list[dict[str, Any]],
+    get_unseen: Callable[[int, list[str]], set[str]],
+) -> SelectionResult:
+    """Filter, rank, and cap candidates for a subscriber, returning omitted count."""
+    sub_cats = set(sub.categories)
+    in_cats = [p for p in candidates if sub_cats.intersection(p.get("categories", []))]
+    if not in_cats:
+        return SelectionResult(papers=[], omitted=0)
+    candidate_ids = [p["arxiv_id"] for p in in_cats]
+    unseen_ids = get_unseen(sub.id, candidate_ids)
+    unseen = [p for p in in_cats if p["arxiv_id"] in unseen_ids]
+    if not unseen:
+        return SelectionResult(papers=[], omitted=0)
+    if sub.keywords:
+        ranked = apply_filters(unseen, {"keywords": sub.keywords, "authors": []})
+    else:
+        ranked = [dict(p, match_reason="categoria") for p in rank_papers(unseen)]
+    cap = max(0, sub.max_papers)
+    picked = ranked[:cap]
+    omitted = max(0, len(ranked) - len(picked))
+    return SelectionResult(papers=picked, omitted=omitted)
+
+
 def select_papers_for_subscriber(
     sub: Subscriber,
     candidates: list[dict[str, Any]],
     get_unseen: Callable[[int, list[str]], set[str]],
 ) -> list[dict[str, Any]]:
     """Filter candidates by subscriber categories, unseen marks, keywords, and cap."""
-    sub_cats = set(sub.categories)
-    in_cats = [p for p in candidates if sub_cats.intersection(p.get("categories", []))]
-    if not in_cats:
-        return []
-    candidate_ids = [p["arxiv_id"] for p in in_cats]
-    unseen_ids = get_unseen(sub.id, candidate_ids)
-    unseen = [p for p in in_cats if p["arxiv_id"] in unseen_ids]
-    if not unseen:
-        return []
-    if sub.keywords:
-        matched = apply_filters(unseen, {"keywords": sub.keywords, "authors": []})
-    else:
-        matched = [dict(p, match_reason="categoria") for p in unseen]
-    return matched[: sub.max_papers]
+    return select_papers_with_omitted(sub, candidates, get_unseen).papers
 
 
 def _translate_unique_papers(
@@ -170,7 +236,10 @@ def run_daily_issue(
     archive: ArchiveStore,
     healthcheck: Healthcheck,
     translator: PaperTranslator | None = None,
-    select_fn: Callable[[Subscriber, list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
+    select_fn: (
+        Callable[[Subscriber, list[dict[str, Any]]], SelectionResult | list[dict[str, Any]]]
+        | None
+    ) = None,
     max_results: int = 200,
     seed_subscriber_id: int = 1,
     retention_days: int = 30,
@@ -238,15 +307,23 @@ def run_daily_issue(
     candidates = filter_within_retention(raw, retention_days=retention_days)
 
     picker = select_fn or (
-        lambda sub, cands: select_papers_for_subscriber(sub, cands, store.get_unseen_for)
+        lambda sub, cands: select_papers_with_omitted(sub, cands, store.get_unseen_for)
     )
     picked_by_sub: list[tuple[Subscriber, list[dict[str, Any]]]] = []
+    omitted_by_sub: dict[int, int] = {}
     for sub in subs:
-        picked = picker(sub, candidates)
+        selection = picker(sub, candidates)
+        if isinstance(selection, SelectionResult):
+            picked = selection.papers
+            omitted = max(0, selection.omitted)
+        else:
+            picked = selection
+            omitted = 0
         if not picked:
             logger.info("PROFILE: sub id=%d has 0 new papers after filtering", sub.id)
             continue
         picked_by_sub.append((sub, picked))
+        omitted_by_sub[sub.id] = omitted
 
     if translator is not None and picked_by_sub:
         picked_by_sub = _translate_unique_papers(picked_by_sub, translator)
@@ -254,8 +331,9 @@ def run_daily_issue(
     total_sent = 0
     sent_count = 0
     failed_count = 0
+    quota_exceeded = False
 
-    for sub, picked in picked_by_sub:
+    for idx, (sub, picked) in enumerate(picked_by_sub):
         try:
             # Send first; persist only what the subscriber actually received,
             # so a reply never maps onto a digest that never arrived.
@@ -263,6 +341,7 @@ def run_daily_issue(
                 SubscriberView(id=sub.id, email=sub.email, categories=sub.categories),
                 picked,
                 issue,
+                omitted=omitted_by_sub.get(sub.id, 0),
             )
             recorded = store.record_delivery(sub.id, issue, picked)
             if not recorded:
@@ -278,6 +357,19 @@ def run_daily_issue(
             failed_count += 1
             # SMTP errors often quote the recipient; keep the address out of logs.
             reason = str(exc).replace(sub.email, f"<sub id={sub.id}>")
+            if is_smtp_quota_error(exc):
+                quota_exceeded = True
+                remaining = len(picked_by_sub) - idx - 1
+                failed_count += remaining
+                logger.error(
+                    "ERROR: SMTP quota/rate limit hit on sub id=%d "
+                    "(aborting %d remaining): %s: %s",
+                    sub.id,
+                    remaining,
+                    type(exc).__name__,
+                    reason,
+                )
+                break
             logger.error(
                 "ERROR: sub id=%d failed: %s: %s",
                 sub.id,
@@ -307,6 +399,8 @@ def run_daily_issue(
         f"issue={issue} sent={sent_count} failed={failed_count} "
         f"papers={total_sent}"
     )
+    if quota_exceeded:
+        summary += " quota_exceeded=1"
     if failed_count:
         logger.error("ERROR: digest run had failed sends: %s", summary)
         healthcheck.ping("fail", body=summary)
@@ -322,4 +416,5 @@ def run_daily_issue(
         failed_count=failed_count,
         total_papers_sent=total_sent,
         pruned_seen=pruned,
+        quota_exceeded=quota_exceeded,
     )

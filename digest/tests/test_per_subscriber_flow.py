@@ -77,3 +77,32 @@ def test_already_seen_excluded(monkeypatch):
     sub = Subscriber(id=1, email="a@x", categories=["cs.DC"], keywords=[], max_papers=10)
     picked = main._papers_for_subscriber(sub, PAPERS)
     assert picked == []
+
+
+def test_subscriber_keyword_uses_word_boundary_and_ranking(isolate_repo):
+    papers = [
+        {
+            "arxiv_id": "p-false",
+            "title": "Average Latency",
+            "abstract": "Training systems.",
+            "authors": ["A"],
+            "categories": ["cs.AI"],
+        },
+        {
+            "arxiv_id": "p-abs",
+            "title": "Retrieval Systems",
+            "abstract": "We build a RAG pipeline.",
+            "authors": ["B"],
+            "categories": ["cs.AI"],
+        },
+        {
+            "arxiv_id": "p-title",
+            "title": "RAG Architectures",
+            "abstract": "Details.",
+            "authors": ["C"],
+            "categories": ["cs.AI"],
+        },
+    ]
+    sub = Subscriber(id=1, email="a@x", categories=["cs.AI"], keywords=["rag"], max_papers=10)
+    picked = main._papers_for_subscriber(sub, papers)
+    assert [p["arxiv_id"] for p in picked] == ["p-title", "p-abs"]
