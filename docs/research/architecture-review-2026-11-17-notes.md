@@ -2,7 +2,7 @@
 
 Documento compañero de [`architecture-review-2026-11-17.html`](./architecture-review-2026-11-17.html) y [`sota-review-2026-11.md`](./sota-review-2026-11.md). Consolida el plan de refactorización original, las decisiones registradas al inicio de la revisión y los 3 surveys línea-a-línea que originaron los 9 candidatos del reporte HTML.
 
-> **Estado (2026-11-30):** La refactorización derivada de esta revisión se completó en `main` en los commits `de289ee`..`d896548` (deep modules en `digest`, `listener` y `subscriptions`, `translator` plegado en `digest/translation.py`, tests de contrato JSON entre servicios y documentación actualizada).
+> **Estado (2026-11-30):** La refactorización derivada de esta revisión se completó en `main` en los commits `de289ee`..`18e0812` (deep modules en `digest`, `listener` y `subscriptions`, `translator` plegado en `digest/translation.py`, tests de contrato JSON entre servicios, `GLOSSARY.md`, ADRs en `docs/adr/`, cierre de los surveys línea-a-línea y documentación actualizada).
 
 ---
 
