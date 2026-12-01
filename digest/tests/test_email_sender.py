@@ -267,3 +267,67 @@ def test_compose_and_send_render_omitted_count(monkeypatch):
     txt_five, html_five = _extract_bodies(sent[0])
     assert "(+ 5 papers omitidos.)" in txt_five
     assert "+ 5 papers omitidos." in html_five
+
+
+def test_build_paper_mailto_validation_and_encoding():
+    uri = email_sender.build_paper_mailto("Digest <reply@example.com>", issue=12, paper_index=4)
+    expected = (
+        "mailto:reply@example.com?subject=Re%3A%20The%20Daily%20Abstract%20No.%2012&body=4"
+    )
+    assert uri == expected
+    assert "+" not in uri.split("?", 1)[1]
+
+    assert email_sender.build_paper_mailto("", issue=12, paper_index=1) is None
+    assert email_sender.build_paper_mailto("bad\r\n@example.com", issue=12, paper_index=1) is None
+    assert email_sender.build_paper_mailto("bad\x00@example.com", issue=12, paper_index=1) is None
+    assert email_sender.build_paper_mailto("not-an-email", issue=12, paper_index=1) is None
+    assert email_sender.build_paper_mailto("reply@example.com", issue=0, paper_index=1) is None
+    assert email_sender.build_paper_mailto("reply@example.com", issue=True, paper_index=1) is None  # type: ignore[arg-type]
+    assert email_sender.build_paper_mailto("reply@example.com", issue=1, paper_index=0) is None
+    assert email_sender.build_paper_mailto("reply@example.com", issue=1, paper_index=False) is None  # type: ignore[arg-type]
+
+
+def test_digest_layout_top3_vs_compact_and_conditional_mailto():
+    sub = email_sender.SubscriberView(id=1, email="a@example.com", categories=["cs.LG"])
+    papers = [
+        {
+            "arxiv_id": f"2611.0000{i}",
+            "title": f"Paper {i}",
+            "abstract": f"First sentence {i}. Full tail only for top3 {i}.",
+            "authors": ["Alice"],
+            "match_reason": "categoria",
+            **({"summary": f"Compact summary {i}."} if i >= 4 else {}),
+        }
+        for i in range(1, 6)
+    ]
+
+    msg_with_reply = email_sender.compose_digest_message(
+        sub, papers, issue=7, reply_to="reply@example.com"
+    )
+    txt, html = _extract_bodies(msg_with_reply)
+
+    assert "Más hoy" in html
+    assert "MÁS HOY" in txt
+    assert "Full tail only for top3 1." in html
+    assert "Full tail only for top3 3." in html
+    assert "Full tail only for top3 4." not in html
+    assert "Compact summary 4." in html
+    assert "Compact summary 5." in html
+    assert "Full tail only for top3 4." not in txt
+    assert "Compact summary 4." in txt
+    assert "~11 min de lectura" in html  # 3*3 + 2*1 = 11
+
+    assert "Pedir PDF (#1)" in html
+    assert "Pedir PDF (#5)" in html
+    expected_href = (
+        "mailto:reply@example.com?subject=Re%3A%20The%20Daily%20Abstract%20No.%207&amp;body=4"
+    )
+    assert expected_href in html
+    assert "pedir todos" not in html.lower()
+
+    # Empty REPLY_TO hides mailto links cleanly
+    msg_no_reply = email_sender.compose_digest_message(sub, papers[:2], issue=7, reply_to="")
+    _, html_no_reply = _extract_bodies(msg_no_reply)
+    assert "mailto:" not in html_no_reply
+    assert "Pedir PDF" not in html_no_reply
+    assert "Más hoy" not in html_no_reply

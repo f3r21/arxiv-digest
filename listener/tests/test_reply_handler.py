@@ -1,14 +1,16 @@
 """Direct tests for reply_handler.ReplyHandler without monkeypatching."""
 
+import logging
 import smtplib
 import sqlite3
 from datetime import UTC, datetime
 from typing import Any
 
+import pytest
 import requests
 from pdf_downloader import AttachmentBudget, PdfDownloadResult
 from reply_handler import ReplyCaps, ReplyHandler, ReplyOutcome
-from subscriber_repo import Subscriber
+from subscriber_repo import DigestSnapshot, Subscriber
 
 
 class _InMemoryInbox:
@@ -37,18 +39,30 @@ class _InMemoryInbox:
 
 
 class _FakeSubscribers:
-    def __init__(self, subs: dict[str, Subscriber], snapshots: dict[int, list[dict]]) -> None:
+    def __init__(
+        self,
+        subs: dict[str, Subscriber],
+        snapshots: dict[int, DigestSnapshot | list[dict]],
+    ) -> None:
         self._subs = subs
         self._snapshots = snapshots
         self.raise_on_lookup: BaseException | None = None
+        self.raise_on_snapshot: BaseException | None = None
 
     def find_by_email(self, email: str) -> Subscriber | None:
         if self.raise_on_lookup is not None:
             raise self.raise_on_lookup
         return self._subs.get(email)
 
-    def get_last_digest_for(self, subscriber_id: int) -> list[dict[str, Any]]:
-        return list(self._snapshots.get(subscriber_id, []))
+    def get_last_digest_snapshot(self, subscriber_id: int) -> DigestSnapshot | None:
+        if self.raise_on_snapshot is not None:
+            raise self.raise_on_snapshot
+        snap = self._snapshots.get(subscriber_id)
+        if snap is None:
+            return None
+        if isinstance(snap, DigestSnapshot):
+            return snap
+        return DigestSnapshot(issue=1, papers=list(snap))
 
 
 class _InMemoryReplies:
@@ -143,8 +157,9 @@ def test_all_reply_outcomes():
         ReplyOutcome.OUT_OF_RANGE,
         ReplyOutcome.REPLIED,
     ]
-    # Body was NOT fetched for unknown sender
+    # Body was NOT fetched for unknown sender or missing snapshot
     assert "m-unknown" not in inbox.body_calls
+    assert "m-nosnap" not in inbox.body_calls
     assert len(sender.outbox) == 1
     assert handler.handle_message({"id": "m-ok", "sender": "ana@example.com"}, now) == (
         ReplyOutcome.ALREADY_PROCESSED
@@ -258,3 +273,64 @@ def test_reply_handler_attaches_cc_papers_and_degrades_failures():
     assert sent_papers[1]["link_reason"] == "license"
     assert sent_papers[2]["delivery"] == "link"
     assert sent_papers[2]["link_reason"] == "network_error"
+
+
+@pytest.mark.parametrize(
+    "subject, expected_outcome",
+    [
+        ("Re: The Daily Abstract No. 42 - cs.LG", ReplyOutcome.REPLIED),
+        ("Re: The Daily Abstract No. 042 - cs.LG", ReplyOutcome.REPLIED),
+        ("Re: The Daily Abstract No. 41 - cs.LG", ReplyOutcome.STALE_ISSUE),
+        ("Re: The Daily Abstract No. 999 - cs.LG", ReplyOutcome.STALE_ISSUE),
+        ("=?utf-8?q?Re:_The_Daily_Abstract_No._41_-_cs.LG?=", ReplyOutcome.STALE_ISSUE),
+        ("Re: The Daily Abstract No. 0 - cs.LG", ReplyOutcome.REPLIED),
+        ("Thanks for the papers", ReplyOutcome.REPLIED),
+        ("", ReplyOutcome.REPLIED),
+        (None, ReplyOutcome.REPLIED),
+    ],
+)
+def test_issue_number_validation(subject, expected_outcome, caplog):
+    now = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+    sub = Subscriber(id=1, email="ana@example.com")
+    snap = DigestSnapshot(issue=42, papers=[{"arxiv_id": "2611.00001", "title": "Paper One"}])
+    subs = _FakeSubscribers({"ana@example.com": sub}, {1: snap})
+    inbox = _InMemoryInbox()
+    inbox.messages.append({"id": "m-issue", "sender": "ana@example.com", "subject": subject})
+    inbox.bodies["m-issue"] = "1"
+    replies = _InMemoryReplies()
+    sender = _InMemorySender()
+    handler = _make_handler(inbox=inbox, subscribers=subs, replies=replies, sender=sender)
+
+    with caplog.at_level(logging.WARNING, logger="listener"):
+        outcomes = handler.poll_once(now=now)
+
+    assert outcomes == [expected_outcome]
+    assert replies.is_processed("m-issue")
+    assert inbox.deleted == ["m-issue"]
+    if expected_outcome == ReplyOutcome.STALE_ISSUE:
+        assert inbox.body_calls == []
+        assert sender.outbox == []
+        assert replies.sent == []
+        assert "WARN:" in caplog.text
+        assert "ana@example.com" not in caplog.text
+        if subject:
+            assert subject not in caplog.text
+    else:
+        assert inbox.body_calls == ["m-issue"]
+        assert len(sender.outbox) == 1
+        assert len(replies.sent) == 1
+
+
+def test_snapshot_locked_returns_transient_error():
+    now = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+    sub = Subscriber(id=1, email="ana@example.com")
+    subs = _FakeSubscribers({"ana@example.com": sub}, {1: DigestSnapshot(issue=42, papers=[])})
+    subs.raise_on_snapshot = sqlite3.OperationalError("database is locked")
+    inbox = _InMemoryInbox()
+    inbox.add("m-lock", "ana@example.com", "1", subject="No. 42")
+    replies = _InMemoryReplies()
+    handler = _make_handler(inbox=inbox, subscribers=subs, replies=replies)
+
+    assert handler.poll_once(now=now) == [ReplyOutcome.TRANSIENT_ERROR]
+    assert not replies.is_processed("m-lock")
+    assert inbox.body_calls == []

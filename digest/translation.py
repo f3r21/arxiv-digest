@@ -261,18 +261,27 @@ class TranslationService:
     def translate_papers(
         self, papers: list[dict[str, Any]], source: str = "en", target: str = "es"
     ) -> list[dict[str, Any]]:
-        """Translate title and abstract of deduplicated papers within global deadline."""
+        """Translate title and abstract (or compact summary) within global deadline."""
         deadline_mono = self._clock() + self._deadline_s
-        by_id: dict[str, dict[str, Any]] = {}
+        by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
         out: list[dict[str, Any]] = []
 
         for paper in papers:
             aid = str(paper.get("arxiv_id") or "")
-            if aid and aid in by_id:
-                cached_p = by_id[aid]
+            has_summary = "summary" in paper
+            dedup_key = (
+                (aid, "compact", str(paper["summary"]))
+                if has_summary
+                else (aid, "full", "")
+            )
+            if aid and dedup_key in by_key:
+                cached_p = by_key[dedup_key]
                 copy = dict(paper)
                 copy["title"] = cached_p["title"]
-                copy["abstract"] = cached_p["abstract"]
+                if has_summary:
+                    copy["summary"] = cached_p["summary"]
+                else:
+                    copy["abstract"] = cached_p["abstract"]
                 out.append(copy)
                 continue
 
@@ -283,14 +292,22 @@ class TranslationService:
                 target,
                 deadline_mono=deadline_mono,
             )
-            new_paper["abstract"] = self.translate_text(
-                paper.get("abstract", ""),
-                source,
-                target,
-                deadline_mono=deadline_mono,
-            )
+            if has_summary:
+                new_paper["summary"] = self.translate_text(
+                    str(paper.get("summary", "")),
+                    source,
+                    target,
+                    deadline_mono=deadline_mono,
+                )
+            else:
+                new_paper["abstract"] = self.translate_text(
+                    paper.get("abstract", ""),
+                    source,
+                    target,
+                    deadline_mono=deadline_mono,
+                )
             if aid:
-                by_id[aid] = new_paper
+                by_key[dedup_key] = new_paper
             out.append(new_paper)
 
         logger.info(

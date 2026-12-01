@@ -115,3 +115,16 @@ def test_reply_flow_attaches_cc_paper_via_main_poll_once(
     text, html = _bodies(sent)
     assert "CC BY 4.0" in html
     assert "arXiv non-exclusive license" in text
+
+
+def test_stale_issue_reply_is_dropped_without_fetching_body_or_sending(
+    inbox, smtp, add_subscriber
+):
+    add_subscriber("ana@example.com", PAPERS, issue=7)
+    inbox.add("m1", "ana@example.com", "1", subject="Re: The Daily Abstract No. 6 - cs.LG")
+
+    assert main.poll_once(inbox) == 0
+    assert smtp.outbox == []
+    assert inbox.fetched == []
+    assert db.is_processed("m1")
+    assert inbox.deleted == ["m1"]

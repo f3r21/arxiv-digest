@@ -130,7 +130,7 @@ async def _rate_limit_handler(request: Request, exc: RateLimitExceeded) -> Respo
                 email_value="",
                 selected_codes=set(),
                 keywords_str="",
-                max_papers=4,
+                max_papers=lifecycle.DEFAULT_MAX_PAPERS,
                 form_error=(
                     "Too many attempts from this address. Wait a bit and try again "
                     "— confirmation links already sent remain valid for 48 hours."
@@ -180,7 +180,9 @@ def seed_from_env() -> None:
     if not seed_cats:
         logger.warning("WARN: SEED_SUBSCRIBER_CATEGORIES vacio o invalido; no seed")
         return
-    seed_max_papers = int(os.environ.get("SEED_SUBSCRIBER_MAX_PAPERS", "4"))
+    seed_max_papers = int(
+        os.environ.get("SEED_SUBSCRIBER_MAX_PAPERS", str(lifecycle.DEFAULT_MAX_PAPERS))
+    )
     sub_id = db.insert_subscriber(
         email=email,
         categories=seed_cats,
@@ -269,7 +271,7 @@ def form_page(request: Request) -> HTMLResponse:
             email_value="",
             selected_codes=set(),  # ninguna pre-seleccionada en la landing
             keywords_str="",
-            max_papers=4,
+            max_papers=lifecycle.DEFAULT_MAX_PAPERS,
             form_error=None,
             form_token=tokens.make_form_token(),
         ),
@@ -500,7 +502,7 @@ def subscribe(
     email: Annotated[str, Form()],
     categories: Annotated[list[str], Form()] = [],  # noqa: B006  # FastAPI Form() default
     keywords: Annotated[str, Form()] = "",
-    max_papers: Annotated[int, Form()] = 15,
+    max_papers: Annotated[int, Form()] = lifecycle.DEFAULT_MAX_PAPERS,
     website: Annotated[str, Form()] = "",
     form_token: Annotated[str, Form()] = "",
 ) -> Response:
@@ -731,7 +733,7 @@ def manage_post(
     token: Annotated[str, Query()],
     categories: Annotated[list[str], Form()] = [],  # noqa: B006  # FastAPI Form() default
     keywords: Annotated[str, Form()] = "",
-    max_papers: Annotated[int, Form()] = 15,
+    max_papers: Annotated[int | None, Form()] = None,
 ) -> HTMLResponse:
     res = _lifecycle().update_preferences(token, categories, keywords, max_papers)
     if res.status == "invalid_or_gone" or res.subscriber is None:

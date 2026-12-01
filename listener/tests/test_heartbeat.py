@@ -52,11 +52,13 @@ def test_failed_listing_skips_heartbeat_but_keeps_loop_alive(alive, pings, caplo
 
 
 def test_message_left_for_retry_skips_heartbeat(alive, pings, add_subscriber):
+    from tests.conftest import make_paper
+
     class BodylessInbox(FakeInbox):
         def fetch_body(self, msg_id: str) -> str:
             raise requests.HTTPError("503")
 
-    add_subscriber("ana@example.com", [])
+    add_subscriber("ana@example.com", [make_paper("2611.00001", "Paper")])
     inbox = BodylessInbox()
     inbox.add("m1", "ana@example.com", "1")
 

@@ -59,7 +59,7 @@ def init_db() -> None:
                 email           TEXT NOT NULL UNIQUE COLLATE NOCASE,
                 categories_json TEXT NOT NULL,
                 keywords_json   TEXT NOT NULL DEFAULT '[]',
-                max_papers      INTEGER NOT NULL DEFAULT 15,
+                max_papers      INTEGER NOT NULL DEFAULT 8,
                 confirmed_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 -- Legacy soft-delete marker. Unsubscribe now hard-deletes and
                 -- legacy rows are purged at startup, but digest and listener

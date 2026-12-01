@@ -111,6 +111,21 @@ def test_snapshot_lookup_is_empty_when_table_is_missing(tmp_path, monkeypatch):
     monkeypatch.setattr(subscriber_repo, "DB_PATH", tmp_path / "empty.db")
 
     assert subscriber_repo.get_last_digest_for(1) == []
+    assert subscriber_repo.get_last_digest_snapshot(1) is None
+
+
+def test_snapshot_lookup_returns_none_for_corrupt_papers_json(subscribers_db):
+    import subscriber_repo
+
+    with sqlite3.connect(subscribers_db) as c:
+        c.execute("INSERT INTO subscribers (id, email) VALUES (1, 'ana@example.com')")
+        c.execute(
+            "INSERT INTO subscriber_last_digest (subscriber_id, issue, papers_json) "
+            "VALUES (1, 7, '{not-valid-json')"
+        )
+
+    assert subscriber_repo.get_last_digest_snapshot(1) is None
+    assert subscriber_repo.get_last_digest_for(1) == []
 
 
 def test_subject_with_line_break_is_replied_and_processed_in_one_poll(

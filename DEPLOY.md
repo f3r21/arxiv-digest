@@ -228,6 +228,12 @@ Por eso en prod se usa `POLL_INTERVAL_S=2100` (35 min): una respuesta tarda
 hasta ~35 min en llegar. Si el volumen de respuestas crece, subilo (2400 s =
 1116 polls/mes) en lugar de bajarlo.
 
+Además, si un suscriptor responde a una edición vieja (`No. X` distinto al
+último snapshot guardado), el listener descarta el mensaje silenciosamente con
+`WARN` antes de leer el cuerpo en Mailsac y sin enviar respuesta por Resend,
+por lo que no consume cuota de ninguno de los dos servicios (si el asunto no
+trae `No. X`, resuelve contra el último snapshot).
+
 ### Topes diarios de respuestas
 
 Las respuestas salen por Resend y comparten sus 100 emails/día con el digest
@@ -293,6 +299,10 @@ SUBSCRIBE_RATE_PER_DAY=5
 SEED_SUBSCRIBER_CATEGORIES=cs.DC,cs.AI
 EXPOSE_ADMIN=0
 ```
+
+Las altas nuevas de suscriptores (y `SEED_SUBSCRIBER_MAX_PAPERS` en
+`.env.prod.example`) usan `max_papers = 8` por defecto, sin alterar el valor de
+suscriptores ya existentes.
 
 Generá el secret en la VM:
 

@@ -24,6 +24,12 @@ class Subscriber:
     email: str
 
 
+@dataclass(frozen=True)
+class DigestSnapshot:
+    issue: int | None
+    papers: list[dict[str, Any]]
+
+
 @contextmanager
 def _conn() -> Iterator[sqlite3.Connection]:
     uri = f"{DB_PATH.resolve().as_uri()}?mode=ro"
@@ -60,22 +66,38 @@ def find_by_email(email: str) -> Subscriber | None:
     return Subscriber(id=int(row["id"]), email=str(row["email"]))
 
 
-def get_last_digest_for(subscriber_id: int) -> list[dict[str, Any]]:
+def get_last_digest_snapshot(subscriber_id: int) -> DigestSnapshot | None:
+    """Return the latest digest snapshot (issue + papers) for a subscriber, or None."""
     if not DB_PATH.exists():
-        return []
+        return None
     try:
         with _conn() as c:
             row = c.execute(
-                "SELECT papers_json FROM subscriber_last_digest WHERE subscriber_id = ?",
+                "SELECT issue, papers_json FROM subscriber_last_digest WHERE subscriber_id = ?",
                 (subscriber_id,),
             ).fetchone()
     except sqlite3.OperationalError as exc:
         if _is_missing_table(exc):
-            return []
+            return None
         raise
     if not row:
-        return []
+        return None
     try:
-        return list(json.loads(row["papers_json"]))
+        papers = json.loads(row["papers_json"])
     except (ValueError, TypeError):
-        return []
+        return None
+    if not isinstance(papers, list) or not papers:
+        return None
+    raw_issue = row["issue"]
+    issue: int | None = None
+    if raw_issue is not None:
+        try:
+            issue = int(raw_issue)
+        except (ValueError, TypeError):
+            issue = None
+    return DigestSnapshot(issue=issue, papers=papers)
+
+
+def get_last_digest_for(subscriber_id: int) -> list[dict[str, Any]]:
+    snapshot = get_last_digest_snapshot(subscriber_id)
+    return list(snapshot.papers) if snapshot is not None else []

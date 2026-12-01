@@ -1,7 +1,7 @@
 """Parseo de numeros en replies."""
 
 import pytest
-from reply_parser import parse_reply
+from reply_parser import parse_issue_number, parse_reply
 
 
 def test_simple_csv():
@@ -75,3 +75,26 @@ def test_header_breaks_unprefixed_same_paragraph_quote():
     assert parse_reply("Para: x@y.com\n1 Paper viejo\n2 Otro paper") == []
     assert parse_reply("On Mon, Jan 1, 2026, Alice <a@b.com> wrote:\n1 Paper viejo\n2 Otro") == []
     assert parse_reply("1 y 3\nOn Mon, Jan 1, 2026, Alice <a@b.com> wrote:\n5") == [1, 3]
+
+
+@pytest.mark.parametrize(
+    "subject, expected",
+    [
+        ("The Daily Abstract No. 7 - cs.LG", 7),
+        ("Re: The Daily Abstract No. 42 - cs.LG", 42),
+        ("re: the daily abstract no. 042", 42),
+        ("No. 999", 999),
+        ("=?utf-8?q?Re:_The_Daily_Abstract_No._41_-_cs.LG?=", 41),
+        ("Re: The Daily Abstract\r\n No. 41 - cs.LG", 41),
+        ("No. 0", None),
+        ("No. 000", None),
+        ("", None),
+        (None, None),
+        ("Digest without issue number", None),
+        ("Techno. 5", None),
+        ("2No. 5", None),
+        ("No. 1234567890", None),
+    ],
+)
+def test_parse_issue_number(subject, expected):
+    assert parse_issue_number(subject) == expected

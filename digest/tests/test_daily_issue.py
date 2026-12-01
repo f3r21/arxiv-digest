@@ -513,3 +513,96 @@ def test_run_daily_issue_aborts_remaining_sends_on_smtp_quota_error(
     assert report.quota_exceeded is True
     assert hc.pings[-1][0] == "fail"
     assert "quota_exceeded=1" in (hc.pings[-1][1] or "")
+
+
+def test_run_daily_issue_attaches_summaries_and_prioritizes_top3_translation(tmp_path):
+    store = _SqliteStore(tmp_path / "subscribers.db")
+    store.add_subscriber("reader@example.com", ["cs.DC"], keywords=["paxos"], max_papers=6)
+
+    papers = [
+        {
+            "arxiv_id": f"2611.0000{i}",
+            "title": f"Paper {i}",
+            "authors": ["Alice"],
+            "abstract": f"Intro paper {i} overview. We use paxos here. Tail {i}.",
+            "categories": ["cs.DC"],
+            "published": _arxiv_ts(1),
+            "pdf_url": f"https://arxiv.org/pdf/2611.0000{i}",
+        }
+        for i in range(1, 6)
+    ]
+
+    class _SelectiveTranslator:
+        def __init__(self) -> None:
+            self.seen_batch: list[dict[str, Any]] = []
+
+        def translate_papers(self, batch: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            self.seen_batch = [dict(p) for p in batch]
+            out = []
+            for p in batch:
+                copy = dict(p)
+                copy["title"] = f"[ES] {p['title']}"
+                if "summary" in p:
+                    copy["summary"] = f"[ES] {p['summary']}"
+                else:
+                    copy["abstract"] = f"[ES] {p['abstract']}"
+                out.append(copy)
+            return out
+
+    sender = _InMemorySender()
+    translator = _SelectiveTranslator()
+    report = run_daily_issue(
+        store=store,
+        arxiv=_FakeArxiv(papers),
+        sender=sender,
+        archive=ArchiveWriter(tmp_path / "archive", tmp_path / "preview.json"),
+        healthcheck=_FakeHealthcheck(),
+        translator=translator,
+    )
+
+    assert report.status == "ok"
+    assert len(translator.seen_batch) == 5
+    # First 3 in batch are Top 3 (no summary key); last 2 have summary key.
+    assert all("summary" not in p for p in translator.seen_batch[:3])
+    assert all("summary" in p for p in translator.seen_batch[3:])
+
+    delivered = sender.sent[0][1]
+    assert len(delivered) == 5
+    for idx in range(3):
+        assert "summary" not in delivered[idx]
+        assert delivered[idx]["abstract"].startswith("[ES] ")
+    for idx in range(3, 5):
+        assert delivered[idx]["summary"].startswith("[ES] We use paxos here.")
+        assert delivered[idx]["abstract"].startswith("Intro paper ")
+
+
+def test_run_daily_issue_attaches_compact_summaries_without_translator(tmp_path):
+    store = _SqliteStore(tmp_path / "subscribers.db")
+    store.add_subscriber("reader@example.com", ["cs.DC"], max_papers=5)
+
+    papers = [
+        {
+            "arxiv_id": f"2611.0000{i}",
+            "title": f"Paper {i}",
+            "authors": ["Alice"],
+            "abstract": f"First sentence of paper {i} here. Second sentence.",
+            "categories": ["cs.DC"],
+            "published": _arxiv_ts(1),
+            "pdf_url": f"https://arxiv.org/pdf/2611.0000{i}",
+        }
+        for i in range(1, 5)
+    ]
+    sender = _InMemorySender()
+    report = run_daily_issue(
+        store=store,
+        arxiv=_FakeArxiv(papers),
+        sender=sender,
+        archive=ArchiveWriter(tmp_path / "archive", tmp_path / "preview.json"),
+        healthcheck=_FakeHealthcheck(),
+        translator=None,
+    )
+    assert report.status == "ok"
+    delivered = sender.sent[0][1]
+    assert "summary" not in delivered[0]
+    assert "summary" not in delivered[2]
+    assert delivered[3]["summary"] == "First sentence of paper 4 here."

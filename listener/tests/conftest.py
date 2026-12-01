@@ -127,15 +127,15 @@ def make_paper(arxiv_id: str, title: str) -> dict:
 def add_subscriber(subscribers_db):
     """Insert an active subscriber, optionally with a last-digest snapshot. Returns its id."""
 
-    def _add(email: str, papers: list[dict] | None = None) -> int:
+    def _add(email: str, papers: list[dict] | None = None, issue: int = 7) -> int:
         c = sqlite3.connect(subscribers_db)
         cur = c.execute("INSERT INTO subscribers (email) VALUES (?)", (email,))
         sub_id = int(cur.lastrowid)
         if papers is not None:
             c.execute(
                 "INSERT INTO subscriber_last_digest (subscriber_id, issue, papers_json) "
-                "VALUES (?, 7, ?)",
-                (sub_id, json.dumps(papers)),
+                "VALUES (?, ?, ?)",
+                (sub_id, issue, json.dumps(papers)),
             )
         c.commit()
         c.close()

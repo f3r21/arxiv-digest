@@ -19,8 +19,8 @@ from pdf_downloader import (
     classify_license,
     safe_pdf_filename,
 )
-from reply_parser import parse_reply
-from subscriber_repo import Subscriber
+from reply_parser import parse_issue_number, parse_reply
+from subscriber_repo import DigestSnapshot, Subscriber
 
 logger = logging.getLogger("listener")
 
@@ -33,6 +33,7 @@ class ReplyOutcome(StrEnum):
     CAP_REACHED = "cap_reached"
     NO_NUMBERS = "no_numbers"
     NO_SNAPSHOT = "no_snapshot"
+    STALE_ISSUE = "stale_issue"
     OUT_OF_RANGE = "out_of_range"
     SMTP_FAILED = "smtp_failed"
     TRANSIENT_ERROR = "transient_error"
@@ -50,7 +51,7 @@ class ReplyCaps:
 
 class SubscriberLookup(Protocol):
     def find_by_email(self, email: str) -> Subscriber | None: ...
-    def get_last_digest_for(self, subscriber_id: int) -> list[dict[str, Any]]: ...
+    def get_last_digest_snapshot(self, subscriber_id: int) -> DigestSnapshot | None: ...
 
 
 class RepliesStore(Protocol):
@@ -214,7 +215,42 @@ class ReplyHandler:
             self._finish(msg_id)
             return ReplyOutcome.CAP_REACHED
 
-        # Fetched only for known senders under their cap: each body costs a Mailsac API call.
+        snapshot = self._subscribers.get_last_digest_snapshot(sub.id)
+        if snapshot is None or not snapshot.papers:
+            logger.warning(
+                "WARN: sub=%d has no digest snapshot; dropping msg %s",
+                sub.id,
+                msg_id,
+            )
+            self._finish(msg_id)
+            return ReplyOutcome.NO_SNAPSHOT
+
+        requested_issue = parse_issue_number(msg.get("subject"))
+        if (
+            requested_issue is not None
+            and snapshot.issue is not None
+            and requested_issue != snapshot.issue
+        ):
+            logger.warning(
+                "WARN: sub=%d replied to stale issue No. %d (latest is No. %d); dropping msg %s",
+                sub.id,
+                requested_issue,
+                snapshot.issue,
+                msg_id,
+            )
+            self._finish(msg_id)
+            return ReplyOutcome.STALE_ISSUE
+        if requested_issue is None:
+            logger.info(
+                "PROFILE: sub=%d reply missing issue number; "
+                "using latest snapshot No. %s for msg %s",
+                sub.id,
+                snapshot.issue,
+                msg_id,
+            )
+
+        # Fetched only for known senders under their cap with a matching/current snapshot:
+        # each body costs a Mailsac API call.
         numbers = parse_reply(self._inbox.fetch_body(msg_id))
         if not numbers:
             logger.info(
@@ -223,19 +259,8 @@ class ReplyHandler:
             self._finish(msg_id)
             return ReplyOutcome.NO_NUMBERS
 
-        snapshot = self._subscribers.get_last_digest_for(sub.id)
-        if not snapshot:
-            logger.warning(
-                "WARN: sub=%d asked for %s but has no digest snapshot; dropping msg %s",
-                sub.id,
-                numbers,
-                msg_id,
-            )
-            self._finish(msg_id)
-            return ReplyOutcome.NO_SNAPSHOT
-
         logger.info("PROFILE: sub=%d asked for numbers %s", sub.id, numbers)
-        papers = select_papers(numbers, snapshot)
+        papers = select_papers(numbers, snapshot.papers)
         if not papers:
             logger.info(
                 "PROFILE: sub=%d asked only for out-of-range numbers, dropping msg %s",

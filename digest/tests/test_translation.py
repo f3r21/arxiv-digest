@@ -155,3 +155,46 @@ def test_mymemory_provider_chunking_and_error_handling():
     )
     mm_bad = MyMemoryProvider(session=sess_bad)  # type: ignore[arg-type]
     assert mm_bad.translate("Hello") is None
+
+
+def test_translate_papers_with_summary_skips_abstract_and_dedups_by_variant(tmp_path):
+    provider = _StubProvider()
+    svc = TranslationService(
+        provider=provider,
+        cache=TranslationCache(tmp_path / "translation_cache.db"),
+    )
+    papers = [
+        {"arxiv_id": "2611.00001", "title": "T1", "abstract": "Full A1"},
+        {
+            "arxiv_id": "2611.00001",
+            "title": "T1",
+            "abstract": "Full A1",
+            "summary": "Short S1",
+        },
+        {
+            "arxiv_id": "2611.00001",
+            "title": "T1",
+            "abstract": "Full A1",
+            "summary": "Short S2",
+        },
+        {
+            "arxiv_id": "2611.00001",
+            "title": "T1",
+            "abstract": "Full A1",
+            "summary": "Short S1",
+        },
+    ]
+    res = svc.translate_papers(papers)
+    assert res[0]["title"] == "ES:T1"
+    assert res[0]["abstract"] == "ES:Full A1"
+    assert res[1]["title"] == "ES:T1"
+    assert res[1]["summary"] == "ES:Short S1"
+    assert res[1]["abstract"] == "Full A1"  # preserved untranslated
+    assert res[2]["summary"] == "ES:Short S2"
+    assert res[3]["summary"] == "ES:Short S1"
+    # Provider called for T1, Full A1, T1 (S1), Short S1, T1 (S2), Short S2.
+    # 4th item is deduplicated by (aid, "compact", "Short S1").
+    assert "Full A1" in provider.calls
+    assert provider.calls.count("Full A1") == 1
+    assert provider.calls.count("Short S1") == 1
+    assert provider.calls.count("Short S2") == 1

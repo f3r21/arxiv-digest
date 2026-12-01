@@ -49,9 +49,10 @@ Cinco servicios en dev (`docker-compose.yml`; cuatro en prod sin `mailhog`):
 ```
 
 - **subscriptions** — FastAPI con formulario de suscripción y endpoints
-  `/subscribe`, `/confirm`, `/unsubscribe`. Es el único que escribe la tabla
-  `subscribers` en `data/subscribers.db`. Manda email de confirmación firmado
-  con token (válido 48 h).
+  `/subscribe`, `/confirm`, `/manage`, `/unsubscribe`. Es el único que escribe la tabla
+  `subscribers` en `data/subscribers.db` (default `max_papers = 8` para nuevas
+  altas; los suscriptores existentes conservan su valor). Manda email de
+  confirmación firmado con token (válido 48 h).
 - **caddy** — reverse proxy con HTTPS automático. En producción obtiene cert
   de Let's Encrypt; en dev (`SUBSCRIPTIONS_DOMAIN=localhost`) usa CA interno.
 - **digest** — cada día lista los suscriptores activos, consulta los feeds
@@ -152,11 +153,16 @@ suscriptores activos y manda un email personalizado a cada uno.
 
 ## Probar el flujo de reply (digest -> PDFs)
 
-Cuando respondes el digest con números de paper, el listener identifica al
-suscriptor por tu `From`, lee tu snapshot personal del último digest, adjunta
-el PDF para los papers con licencia Creative Commons / CC0 (topes: 10 MiB por
-PDF, 20 MiB totales por respuesta) y degrada a enlaces directos con atribución
-para el resto.
+Cada paper en el digest incluye un enlace `Pedir PDF (#N)` (`mailto:` con asunto
+`Re: The Daily Abstract No. X` y el número en el cuerpo, visible cuando
+`REPLY_TO` es válido). Cuando respondes el digest con números de paper, el
+listener identifica al suscriptor por tu `From`, lee tu snapshot personal del
+último digest (`get_last_digest_snapshot`), valida `No. X` (replies a ediciones
+viejas se descartan silenciosamente con `WARN` sin consultar el cuerpo en
+Mailsac ni gastar Resend; si el asunto omite `No. X`, usa el último snapshot),
+adjunta el PDF para los papers con licencia Creative Commons / CC0 (topes:
+10 MiB por PDF, 20 MiB totales por respuesta) y degrada a enlaces directos con
+atribución para el resto.
 
 ### Opción A — desde la interfaz de MailHog
 
@@ -192,9 +198,13 @@ El listener hace polling cada 30 s; espera ese tiempo y revisa MailHog.
 
 ## Traducción al español
 
-`digest/translation.py` traduce título y abstract de cada paper único una sola
-vez por corrida (con caché persistente en `data/translation_cache.db` y sin
-cachear fallos). Configuración en `.env`:
+El digest presenta un **Top 3** (`Editor's Pick` `#1` + `También hoy` `#2–#3`)
+con abstract completo y **`#4+`** (`Más hoy`) en formato compacto con resumen
+extractivo (`digest/summary.py`, hasta 220 caracteres de la oración que
+matchea keyword o la primera oración). `digest/translation.py` traduce título y
+abstract completo solo para el Top 3, y título + resumen extractivo para `#4+`
+una sola vez por texto único (con caché persistente en
+`data/translation_cache.db` y sin cachear fallos). Configuración en `.env`:
 
 - **Subir cuota gratuita**: MyMemory da ~5000 chars/día por IP sin email, y
   ~50000 chars/día si configuras `MYMEMORY_EMAIL`:
@@ -344,6 +354,7 @@ arxiv-digest/
 │   ├── daily_issue.py      # orquestación del issue diario
 │   ├── arxiv_client.py     # ingesta RSS por categoría (requests + ElementTree)
 │   ├── filter_engine.py    # aplica keywords/authors per-subscriber
+│   ├── summary.py          # resumen extractivo para formato compacto (#4+)
 │   ├── translation.py      # traducción EN->ES + caché SQLite + adapter
 │   ├── archive_writer.py   # escribe ediciones públicas y preview
 │   ├── email_sender.py     # compose/send del digest
@@ -357,7 +368,7 @@ arxiv-digest/
 │   ├── main.py             # poll loop + inbox guard + heartbeat
 │   ├── reply_handler.py    # orquestación de replies, caps e idempotencia
 │   ├── pdf_downloader.py   # descarga segura de PDFs CC/CC0 (10 MiB/PDF, 20 MiB/reply)
-│   ├── subscriber_repo.py  # find_by_email, get_last_digest_for
+│   ├── subscriber_repo.py  # find_by_email, get_last_digest_snapshot
 │   ├── inbox/              # backends de inbox (mailhog | mailsac)
 │   │   ├── base.py         # Protocol comun
 │   │   ├── mailhog.py      # cliente HTTP de MailHog

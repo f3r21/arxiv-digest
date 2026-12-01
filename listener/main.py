@@ -25,7 +25,7 @@ from email_sender import send_reply
 from inbox import InboxBackend, create_backend
 from pdf_downloader import PdfDownloader
 from reply_handler import ReplyCaps, ReplyHandler, ReplyOutcome
-from subscriber_repo import Subscriber, find_by_email, get_last_digest_for
+from subscriber_repo import DigestSnapshot, Subscriber, find_by_email, get_last_digest_snapshot
 from tokens import build_manage_url, build_unsubscribe_url
 
 logger = logging.getLogger("listener")
@@ -49,8 +49,8 @@ class _SubscriberAdapter:
     def find_by_email(self, email: str) -> Subscriber | None:
         return find_by_email(email)
 
-    def get_last_digest_for(self, subscriber_id: int) -> list[dict[str, Any]]:
-        return get_last_digest_for(subscriber_id)
+    def get_last_digest_snapshot(self, subscriber_id: int) -> DigestSnapshot | None:
+        return get_last_digest_snapshot(subscriber_id)
 
 
 class _RepliesAdapter:

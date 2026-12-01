@@ -1,7 +1,6 @@
 """Sends the reply email: editorial HTML, plain-text alternative, and optional PDFs."""
 
 import os
-import re
 import smtplib
 import ssl
 from email.message import EmailMessage
@@ -10,6 +9,7 @@ from typing import Any
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from mailer import Mailer, SmtpConfig, SmtpMailer
+from reply_parser import parse_issue_number
 
 SMTP_HOST = os.environ.get("SMTP_HOST", "mailhog")
 SMTP_PORT = int(os.environ.get("SMTP_PORT", "1025"))
@@ -78,8 +78,8 @@ def _pretty_numbers(nums: list[int]) -> str:
 
 def _extract_issue_num(subject: str) -> str | None:
     """Extract '7' from the subject 'The Daily Abstract No. 7 - ...'."""
-    m = re.search(r"No\.\s*(\d+)", subject)
-    return m.group(1) if m else None
+    num = parse_issue_number(subject)
+    return str(num) if num is not None else None
 
 
 def compose_reply_message(

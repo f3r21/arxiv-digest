@@ -16,8 +16,11 @@ from arxiv_client import ArxivFetchError, FetchResult
 from email_sender import SubscriberView
 from filter_engine import apply_filters, rank_papers
 from subscriber_repo import Subscriber
+from summary import extract_summary
 
 logger = logging.getLogger("digest")
+
+TOP_FULL_PAPERS = 3
 
 _SMTP_QUOTA_CODES = frozenset({450, 451, 452, 550})
 _SMTP_QUOTA_INDICATORS = (
@@ -193,34 +196,80 @@ def select_papers_for_subscriber(
     return select_papers_with_omitted(sub, candidates, get_unseen).papers
 
 
+def _attach_compact_summaries(
+    picked_by_sub: list[tuple[Subscriber, list[dict[str, Any]]]],
+) -> list[tuple[Subscriber, list[dict[str, Any]]]]:
+    """Attach extractive summaries to rank #4+ papers while preserving original abstracts."""
+    out: list[tuple[Subscriber, list[dict[str, Any]]]] = []
+    for sub, picked in picked_by_sub:
+        updated: list[dict[str, Any]] = []
+        for idx, p in enumerate(picked):
+            copy = dict(p)
+            if idx < TOP_FULL_PAPERS:
+                copy.pop("summary", None)
+            else:
+                copy["summary"] = extract_summary(
+                    p.get("abstract", ""), keywords=sub.keywords
+                )
+            updated.append(copy)
+        out.append((sub, updated))
+    return out
+
+
 def _translate_unique_papers(
     picked_by_sub: list[tuple[Subscriber, list[dict[str, Any]]]],
     translator: PaperTranslator,
 ) -> list[tuple[Subscriber, list[dict[str, Any]]]]:
-    """Translate the deduplicated union of picked papers once per run."""
-    unique_by_id: dict[str, dict[str, Any]] = {}
+    """Translate deduplicated papers once per run, prioritizing Top 3 full over #4+ compact."""
+    full_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+    compact_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+
     for _, papers in picked_by_sub:
-        for p in papers:
+        for idx, p in enumerate(papers):
             aid = p.get("arxiv_id", "")
-            if aid and aid not in unique_by_id:
-                unique_by_id[aid] = p
-    if not unique_by_id:
+            if not aid:
+                continue
+            if idx < TOP_FULL_PAPERS:
+                key = (aid, "full", "")
+                if key not in full_by_key:
+                    item = dict(p)
+                    item.pop("summary", None)
+                    full_by_key[key] = item
+            else:
+                summary_text = str(p.get("summary", ""))
+                key = (aid, "compact", summary_text)
+                if key not in compact_by_key:
+                    item = dict(p)
+                    item["summary"] = summary_text
+                    compact_by_key[key] = item
+
+    batch_keys = list(full_by_key.keys()) + list(compact_by_key.keys())
+    batch_items = list(full_by_key.values()) + list(compact_by_key.values())
+    if not batch_items:
         return picked_by_sub
 
-    translated_list = translator.translate_papers(list(unique_by_id.values()))
-    translated_by_id = {
-        p.get("arxiv_id", ""): p for p in translated_list if p.get("arxiv_id")
-    }
+    translated_list = translator.translate_papers(batch_items)
+    translated_by_key = dict(zip(batch_keys, translated_list, strict=True))
 
     out: list[tuple[Subscriber, list[dict[str, Any]]]] = []
     for sub, papers in picked_by_sub:
         mapped: list[dict[str, Any]] = []
-        for p in papers:
-            tr = translated_by_id.get(p.get("arxiv_id", ""))
+        for idx, p in enumerate(papers):
+            aid = p.get("arxiv_id", "")
+            is_full = idx < TOP_FULL_PAPERS
+            key = (
+                (aid, "full", "")
+                if is_full
+                else (aid, "compact", str(p.get("summary", "")))
+            )
+            tr = translated_by_key.get(key) if aid else None
             if tr is not None:
                 merged = dict(p)
                 merged["title"] = tr.get("title", p.get("title", ""))
-                merged["abstract"] = tr.get("abstract", p.get("abstract", ""))
+                if is_full:
+                    merged["abstract"] = tr.get("abstract", p.get("abstract", ""))
+                else:
+                    merged["summary"] = tr.get("summary", p.get("summary", ""))
                 mapped.append(merged)
             else:
                 mapped.append(p)
@@ -324,6 +373,9 @@ def run_daily_issue(
             continue
         picked_by_sub.append((sub, picked))
         omitted_by_sub[sub.id] = omitted
+
+    if picked_by_sub:
+        picked_by_sub = _attach_compact_summaries(picked_by_sub)
 
     if translator is not None and picked_by_sub:
         picked_by_sub = _translate_unique_papers(picked_by_sub, translator)

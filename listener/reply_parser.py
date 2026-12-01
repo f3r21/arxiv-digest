@@ -12,6 +12,9 @@ Estrategia (en orden):
 """
 
 import re
+from email.header import decode_header, make_header
+
+_ISSUE_NUMBER_RE = re.compile(r"(?i)(?<![A-Za-z0-9])No\.\s*(\d{1,9})(?!\d)")
 
 # Detecta linea tipo "Field: ..." (Outlook style + headers) o quote-intro ("On ... wrote:").
 _HEADER_LINE = re.compile(
@@ -77,3 +80,21 @@ def parse_reply(body: str) -> list[int]:
         if len(out) >= 10:
             break
     return out
+
+
+def parse_issue_number(subject: str | None) -> int | None:
+    """Extract the digest issue number ('No. X') from an email subject, or None."""
+    if not subject:
+        return None
+    decoded = subject
+    if "=?" in subject:
+        try:
+            decoded = str(make_header(decode_header(subject)))
+        except Exception:
+            decoded = subject
+    normalized = " ".join(decoded.split())
+    match = _ISSUE_NUMBER_RE.search(normalized)
+    if not match:
+        return None
+    num = int(match.group(1))
+    return num if num >= 1 else None

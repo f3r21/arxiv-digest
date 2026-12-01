@@ -267,7 +267,7 @@
         <!-- Cap inline (tweak) -->
         <div class="cap-inline" id="cap-inline-row">
           <label for="cap-inline-input">Daily cap</label>
-          <input id="cap-inline-input" type="number" min="1" max="30" value="{{ max_papers|default(4) }}">
+          <input id="cap-inline-input" type="number" min="1" max="30" value="{{ max_papers|default(8) }}">
           <span class="papers">papers per day · the editor's cut</span>
         </div>
 
@@ -311,7 +311,7 @@
                 Max papers per day
                 <span class="label-meta">— editor's cut</span>
               </label>
-              <input id="max_papers" type="number" name="max_papers" value="{{ max_papers|default(4) }}" min="1" max="30">
+              <input id="max_papers" type="number" name="max_papers" value="{{ max_papers|default(8) }}" min="1" max="30">
             </div>
           </div>
         </details>

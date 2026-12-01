@@ -45,7 +45,11 @@ def test_listener_reads_digest_papers_json_contract(tmp_path, monkeypatch):
             (json.dumps(payload),),
         )
 
+    snap = subscriber_repo.get_last_digest_snapshot(1)
+    assert snap is not None
+    assert snap.issue == 12
     snapshot = subscriber_repo.get_last_digest_for(1)
+    assert snapshot == snap.papers
     selected = select_papers([1, 2], snapshot)
     assert selected == [
         {

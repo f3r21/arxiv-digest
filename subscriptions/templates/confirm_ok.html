@@ -16,7 +16,7 @@
           {% for code in categories %}<span class="pill status-card-pill">{{ code }}</span>{% endfor %}
         </div>
         <div class="status-card-meta">
-          Daily cap: <strong>{{ subscriber.max_papers if subscriber else 15 }} papers</strong> &nbsp;·&nbsp; Keyword filter: <code class="status-card-code">{% if subscriber and subscriber.keywords %}{{ subscriber.keywords|join(", ") }}{% else %}none — all papers in your categories{% endif %}</code><br>
+          Daily cap: <strong>{{ subscriber.max_papers if subscriber else 8 }} papers</strong> &nbsp;·&nbsp; Keyword filter: <code class="status-card-code">{% if subscriber and subscriber.keywords %}{{ subscriber.keywords|join(", ") }}{% else %}none — all papers in your categories{% endif %}</code><br>
           Spanish translation: <strong>on</strong> &nbsp;·&nbsp; Reply-to-PDF: <strong>on</strong>
         </div>
       </div>

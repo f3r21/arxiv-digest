@@ -3,6 +3,8 @@
  * for production. See docs/DESIGN_BRIEF.md.
  */
 (() => {
+  const DEFAULT_MAX_PAPERS = '8';
+
 /* ====================================================================
      PRESET BUNDLES
   ==================================================================== */
@@ -45,7 +47,7 @@
     // base ~4 per cat, dampen by ~0.85 per additional cat for overlap, cap at daily-cap
     const base = codes.length * 4;
     const dampened = Math.round(base * Math.pow(0.92, Math.max(0, codes.length - 1)));
-    const cap = parseInt((document.getElementById('max_papers') || {}).value || '4', 10);
+    const cap = parseInt((document.getElementById('max_papers') || {}).value || DEFAULT_MAX_PAPERS, 10);
     return Math.min(dampened, cap);
   }
 
@@ -194,14 +196,14 @@
   const capInlineInput = document.getElementById('cap-inline-input');
   const initialCapValue = (capAdvanced && capAdvanced.value.trim())
     ? capAdvanced.value.trim()
-    : ((capInlineInput && capInlineInput.value.trim()) ? capInlineInput.value.trim() : '4');
+    : ((capInlineInput && capInlineInput.value.trim()) ? capInlineInput.value.trim() : DEFAULT_MAX_PAPERS);
 
   function syncCap(from, to) {
     if (to) to.value = from.value;
     updateSelectedCount();
   }
   function normalizeCapInput(fallback) {
-    const defVal = String(fallback || '4');
+    const defVal = String(fallback || DEFAULT_MAX_PAPERS);
     let raw = capAdvanced
       ? capAdvanced.value.trim()
       : (capInlineInput ? capInlineInput.value.trim() : '');
@@ -380,7 +382,7 @@
       e.preventDefault();
       if (isSubmitting) return;
 
-      normalizeCapInput('4');
+      normalizeCapInput(DEFAULT_MAX_PAPERS);
 
       const emailVal = emailInput ? emailInput.value.trim() : '';
       if (!emailVal) {

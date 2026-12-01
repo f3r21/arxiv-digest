@@ -19,7 +19,7 @@ MAX_KEYWORDS = 30
 MAX_KEYWORD_LEN = 60
 MIN_PAPERS = 1
 MAX_PAPERS = 30
-DEFAULT_MAX_PAPERS = 15
+DEFAULT_MAX_PAPERS = 8
 
 
 @dataclass(frozen=True)
@@ -319,13 +319,16 @@ class SubscriptionLifecycle:
         token: str,
         raw_categories: list[str],
         raw_keywords: str,
-        raw_max_papers: int,
+        raw_max_papers: int | None = None,
     ) -> UpdatePrefsResult:
         managed = self.get_managed_subscriber(token)
         if managed is None:
             return UpdatePrefsResult(status="invalid_or_gone")
+        effective_max = (
+            managed.subscriber.max_papers if raw_max_papers is None else raw_max_papers
+        )
         validated = self.validate(
-            raw_categories, raw_keywords, raw_max_papers, for_manage=True
+            raw_categories, raw_keywords, effective_max, for_manage=True
         )
         if isinstance(validated, PreferenceError):
             return UpdatePrefsResult(
