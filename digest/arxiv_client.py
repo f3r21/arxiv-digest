@@ -12,9 +12,13 @@ logger = logging.getLogger("digest")
 ARXIV_API = "https://export.arxiv.org/api/query"
 
 # arxiv rate-limita clientes sin User-Agent identificable. Su API etiquette
-# pide un UA con nombre del proyecto + email de contacto.
-_CONTACT_EMAIL = os.environ.get("ARXIV_CONTACT_EMAIL", "99bigdatacloud@gmail.com")
-USER_AGENT = f"arxiv-digest/1.0 (+https://arxivdaily.ignorelist.com; mailto:{_CONTACT_EMAIL})"
+# pide un UA con nombre del proyecto + contacto opcional via ARXIV_CONTACT_EMAIL.
+_CONTACT_EMAIL = os.environ.get("ARXIV_CONTACT_EMAIL", "").strip()
+USER_AGENT = (
+    f"arxiv-digest/1.0 (+https://arxivdaily.ignorelist.com; mailto:{_CONTACT_EMAIL})"
+    if _CONTACT_EMAIL
+    else "arxiv-digest/1.0 (+https://arxivdaily.ignorelist.com)"
+)
 
 # arxiv tiene blips transitorios de 429/503 (visto en prod el 22 May 2026 a las
 # 07:00 UTC-5). Sin retry, un blip = no email ese dia. Backoff exponencial.

@@ -2,9 +2,8 @@
 
 import importlib
 
-import manage_tokens
 import pytest
-import unsubscribe_tokens
+import tokens
 from itsdangerous import URLSafeTimedSerializer
 from itsdangerous.timed import TimestampSigner
 
@@ -15,9 +14,8 @@ GOLDEN_UNSUB_TOKEN = "NDI.ZVPxAA.t0vvk94ycazrqcYkW7NyUITicww"
 GOLDEN_MANAGE_TOKEN = "NDI.ZVPxAA.v68BF44X64NyUVcSdkwcEEd_O7s"
 
 
-@pytest.mark.parametrize("module", [unsubscribe_tokens, manage_tokens])
 @pytest.mark.parametrize("bad_secret", [None, "", "   "])
-def test_fail_fast_without_secret(monkeypatch, module, bad_secret):
+def test_fail_fast_without_secret(monkeypatch, bad_secret):
     if bad_secret is None:
         monkeypatch.delenv("SUBSCRIPTIONS_SECRET", raising=False)
     else:
@@ -25,18 +23,18 @@ def test_fail_fast_without_secret(monkeypatch, module, bad_secret):
 
     try:
         with pytest.raises(RuntimeError, match="SUBSCRIPTIONS_SECRET no esta seteado"):
-            importlib.reload(module)
+            importlib.reload(tokens)
     finally:
         monkeypatch.setenv("SUBSCRIPTIONS_SECRET", "0" * 64)
-        importlib.reload(module)
+        importlib.reload(tokens)
 
 
 def test_golden_unsubscribe_url(monkeypatch):
-    monkeypatch.setattr(unsubscribe_tokens, "SECRET", GOLDEN_SECRET)
-    monkeypatch.setattr(unsubscribe_tokens, "PUBLIC_BASE_URL", "https://example.test")
+    monkeypatch.setattr(tokens, "SECRET", GOLDEN_SECRET)
+    monkeypatch.setattr(tokens, "PUBLIC_BASE_URL", "https://example.test")
     monkeypatch.setattr(TimestampSigner, "get_timestamp", lambda self: GOLDEN_TS)
 
-    url = unsubscribe_tokens.build_unsubscribe_url(GOLDEN_SUB_ID)
+    url = tokens.build_unsubscribe_url(GOLDEN_SUB_ID)
 
     assert url == f"https://example.test/unsubscribe?token={GOLDEN_UNSUB_TOKEN}"
     assert URLSafeTimedSerializer(GOLDEN_SECRET, salt="unsubscribe").loads(
@@ -45,13 +43,27 @@ def test_golden_unsubscribe_url(monkeypatch):
 
 
 def test_golden_manage_url(monkeypatch):
-    monkeypatch.setattr(manage_tokens, "SECRET", GOLDEN_SECRET)
-    monkeypatch.setattr(manage_tokens, "PUBLIC_BASE_URL", "https://example.test")
+    monkeypatch.setattr(tokens, "SECRET", GOLDEN_SECRET)
+    monkeypatch.setattr(tokens, "PUBLIC_BASE_URL", "https://example.test")
     monkeypatch.setattr(TimestampSigner, "get_timestamp", lambda self: GOLDEN_TS)
 
-    url = manage_tokens.build_manage_url(GOLDEN_SUB_ID)
+    url = tokens.build_manage_url(GOLDEN_SUB_ID)
 
     assert url == f"https://example.test/manage?token={GOLDEN_MANAGE_TOKEN}"
     assert URLSafeTimedSerializer(GOLDEN_SECRET, salt="manage").loads(
         GOLDEN_MANAGE_TOKEN
     ) == GOLDEN_SUB_ID
+
+
+def test_subscriber_links_class_uses_injected_config(monkeypatch):
+    monkeypatch.setattr(TimestampSigner, "get_timestamp", lambda self: GOLDEN_TS)
+    links = tokens.SubscriberLinks(GOLDEN_SECRET, "https://example.test/")
+
+    assert (
+        links.unsubscribe_url(GOLDEN_SUB_ID)
+        == f"https://example.test/unsubscribe?token={GOLDEN_UNSUB_TOKEN}"
+    )
+    assert (
+        links.manage_url(GOLDEN_SUB_ID)
+        == f"https://example.test/manage?token={GOLDEN_MANAGE_TOKEN}"
+    )

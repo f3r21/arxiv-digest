@@ -1,0 +1,285 @@
+"""Deep module for daily digest issue orchestration.
+
+Coordinates subscriber loading, arXiv fetching, archive writing, per-subscriber
+filtering, deduplicated translation, SMTP delivery, and atomic persistence
+(snapshot + seen marks recorded only after SMTP accepts the message).
+"""
+
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal, Protocol
+
+from email_sender import SubscriberView
+from filter_engine import apply_filters
+from subscriber_repo import Subscriber
+
+logger = logging.getLogger("digest")
+
+
+@dataclass(frozen=True)
+class IssueReport:
+    """Outcome summary of one daily digest run."""
+
+    issue: int | None
+    status: Literal["no_subscribers", "no_papers", "ok", "partial_failure"]
+    sent_count: int
+    failed_count: int
+    total_papers_sent: int
+    pruned_seen: int
+
+
+class ArxivSource(Protocol):
+    def fetch(self, categories: list[str], max_results: int) -> list[dict[str, Any]]: ...
+
+
+class SubscriberStore(Protocol):
+    def list_active_subscribers(self) -> list[Subscriber]: ...
+    def get_unseen_for(self, subscriber_id: int, arxiv_ids: list[str]) -> set[str]: ...
+    def next_issue_number(self) -> int: ...
+    def record_delivery(
+        self, subscriber_id: int, issue: int, papers: list[dict[str, Any]]
+    ) -> bool: ...
+    def finalize_issue(
+        self, issue: int, subscriber_count: int, total_papers_sent: int
+    ) -> None: ...
+    def prune_seen_older_than(self, days: int) -> int: ...
+
+
+class DigestSender(Protocol):
+    def send(
+        self, subscriber: SubscriberView, papers: list[dict[str, Any]], issue: int
+    ) -> None: ...
+
+
+class PaperTranslator(Protocol):
+    def translate_papers(self, papers: list[dict[str, Any]]) -> list[dict[str, Any]]: ...
+
+
+class Healthcheck(Protocol):
+    def ping(self, status: str, body: str | None = None) -> None: ...
+
+
+class ArchiveStore(Protocol):
+    def write_edition(self, papers: list[dict[str, Any]], issue: int) -> int: ...
+    def write_public_preview(self, issue: int, papers: list[dict[str, Any]]) -> None: ...
+
+
+def filter_within_retention(
+    papers: list[dict[str, Any]],
+    retention_days: int = 30,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Drop papers published before the seen-marks retention window."""
+    cutoff = (now or datetime.now(UTC)) - timedelta(days=retention_days)
+    kept: list[dict[str, Any]] = []
+    for p in papers:
+        try:
+            published = datetime.fromisoformat(
+                str(p.get("published", "")).replace("Z", "+00:00")
+            )
+        except ValueError:
+            kept.append(p)
+            continue
+        if published.tzinfo is None:
+            published = published.replace(tzinfo=UTC)
+        if published >= cutoff:
+            kept.append(p)
+    return kept
+
+
+def select_papers_for_subscriber(
+    sub: Subscriber,
+    candidates: list[dict[str, Any]],
+    get_unseen: Callable[[int, list[str]], set[str]],
+) -> list[dict[str, Any]]:
+    """Filter candidates by subscriber categories, unseen marks, keywords, and cap."""
+    sub_cats = set(sub.categories)
+    in_cats = [p for p in candidates if sub_cats.intersection(p.get("categories", []))]
+    if not in_cats:
+        return []
+    candidate_ids = [p["arxiv_id"] for p in in_cats]
+    unseen_ids = get_unseen(sub.id, candidate_ids)
+    unseen = [p for p in in_cats if p["arxiv_id"] in unseen_ids]
+    if not unseen:
+        return []
+    if sub.keywords:
+        matched = apply_filters(unseen, {"keywords": sub.keywords, "authors": []})
+    else:
+        matched = [dict(p, match_reason="categoria") for p in unseen]
+    return matched[: sub.max_papers]
+
+
+def _translate_unique_papers(
+    picked_by_sub: list[tuple[Subscriber, list[dict[str, Any]]]],
+    translator: PaperTranslator,
+) -> list[tuple[Subscriber, list[dict[str, Any]]]]:
+    """Translate the deduplicated union of picked papers once per run."""
+    unique_by_id: dict[str, dict[str, Any]] = {}
+    for _, papers in picked_by_sub:
+        for p in papers:
+            aid = p.get("arxiv_id", "")
+            if aid and aid not in unique_by_id:
+                unique_by_id[aid] = p
+    if not unique_by_id:
+        return picked_by_sub
+
+    translated_list = translator.translate_papers(list(unique_by_id.values()))
+    translated_by_id = {
+        p.get("arxiv_id", ""): p for p in translated_list if p.get("arxiv_id")
+    }
+
+    out: list[tuple[Subscriber, list[dict[str, Any]]]] = []
+    for sub, papers in picked_by_sub:
+        mapped: list[dict[str, Any]] = []
+        for p in papers:
+            tr = translated_by_id.get(p.get("arxiv_id", ""))
+            if tr is not None:
+                merged = dict(p)
+                merged["title"] = tr.get("title", p.get("title", ""))
+                merged["abstract"] = tr.get("abstract", p.get("abstract", ""))
+                mapped.append(merged)
+            else:
+                mapped.append(p)
+        out.append((sub, mapped))
+    return out
+
+
+def run_daily_issue(
+    *,
+    store: SubscriberStore,
+    arxiv: ArxivSource,
+    sender: DigestSender,
+    archive: ArchiveStore,
+    healthcheck: Healthcheck,
+    translator: PaperTranslator | None = None,
+    select_fn: Callable[[Subscriber, list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
+    max_results: int = 200,
+    seed_subscriber_id: int = 1,
+    retention_days: int = 30,
+) -> IssueReport:
+    """Execute one complete daily digest run and return an IssueReport."""
+    healthcheck.ping("start")
+    subs = store.list_active_subscribers()
+    if not subs:
+        logger.info("RESULT: no hay suscriptores activos; skip")
+        healthcheck.ping("ok")
+        return IssueReport(
+            issue=None,
+            status="no_subscribers",
+            sent_count=0,
+            failed_count=0,
+            total_papers_sent=0,
+            pruned_seen=0,
+        )
+
+    union_cats = sorted({c for s in subs for c in s.categories})
+    logger.info(
+        "PROFILE: %d suscriptores, %d categorias union",
+        len(subs),
+        len(union_cats),
+    )
+    raw = arxiv.fetch(union_cats, max_results=max_results)
+    if not raw:
+        logger.warning("WARN: arXiv devolvio 0 papers; no se envia digest")
+        healthcheck.ping("fail")
+        return IssueReport(
+            issue=None,
+            status="no_papers",
+            sent_count=0,
+            failed_count=0,
+            total_papers_sent=0,
+            pruned_seen=0,
+        )
+
+    issue = store.next_issue_number()
+    archive.write_edition(raw, issue)
+    candidates = filter_within_retention(raw, retention_days=retention_days)
+
+    picker = select_fn or (
+        lambda sub, cands: select_papers_for_subscriber(sub, cands, store.get_unseen_for)
+    )
+    picked_by_sub: list[tuple[Subscriber, list[dict[str, Any]]]] = []
+    for sub in subs:
+        picked = picker(sub, candidates)
+        if not picked:
+            logger.info("PROFILE: sub id=%d has 0 new papers after filtering", sub.id)
+            continue
+        picked_by_sub.append((sub, picked))
+
+    if translator is not None and picked_by_sub:
+        picked_by_sub = _translate_unique_papers(picked_by_sub, translator)
+
+    total_sent = 0
+    sent_count = 0
+    failed_count = 0
+
+    for sub, picked in picked_by_sub:
+        try:
+            # Send first; persist only what the subscriber actually received,
+            # so a reply never maps onto a digest that never arrived.
+            sender.send(
+                SubscriberView(id=sub.id, email=sub.email, categories=sub.categories),
+                picked,
+                issue,
+            )
+            recorded = store.record_delivery(sub.id, issue, picked)
+            if not recorded:
+                logger.info(
+                    "PROFILE: sub id=%d unsubscribed mid-run; delivery state skipped",
+                    sub.id,
+                )
+            total_sent += len(picked)
+            sent_count += 1
+            if recorded and sub.id == seed_subscriber_id:
+                archive.write_public_preview(issue, picked)
+        except Exception as exc:
+            failed_count += 1
+            # SMTP errors often quote the recipient; keep the address out of logs.
+            reason = str(exc).replace(sub.email, f"<sub id={sub.id}>")
+            logger.error(
+                "ERROR: sub id=%d failed: %s: %s",
+                sub.id,
+                type(exc).__name__,
+                reason,
+            )
+
+    store.finalize_issue(issue, sent_count, total_sent)
+    logger.info(
+        "RESULT: issue %d cerrado; %d suscriptores recibieron %d papers en total",
+        issue,
+        sent_count,
+        total_sent,
+    )
+    pruned = 0
+    try:
+        pruned = store.prune_seen_older_than(retention_days)
+        logger.info(
+            "RESULT: pruned %d seen marks older than %d days",
+            pruned,
+            retention_days,
+        )
+    except Exception as exc:
+        logger.error("ERROR: seen marks prune failed: %s", exc)
+
+    summary = (
+        f"issue={issue} sent={sent_count} failed={failed_count} "
+        f"papers={total_sent}"
+    )
+    if failed_count:
+        logger.error("ERROR: digest run had failed sends: %s", summary)
+        healthcheck.ping("fail", body=summary)
+        status: Literal["ok", "partial_failure"] = "partial_failure"
+    else:
+        healthcheck.ping("ok", body=summary)
+        status = "ok"
+
+    return IssueReport(
+        issue=issue,
+        status=status,
+        sent_count=sent_count,
+        failed_count=failed_count,
+        total_papers_sent=total_sent,
+        pruned_seen=pruned,
+    )

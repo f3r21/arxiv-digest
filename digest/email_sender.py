@@ -11,9 +11,10 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
 
+from archive_writer import edition_url
 from jinja2 import Environment, FileSystemLoader, select_autoescape
-from manage_tokens import build_manage_url
-from unsubscribe_tokens import build_unsubscribe_url
+from mailer import Mailer, SmtpConfig, SmtpMailer
+from tokens import build_manage_url, build_unsubscribe_url
 
 logger = logging.getLogger("digest")
 
@@ -65,58 +66,94 @@ class SubscriberView:
     categories: list[str]
 
 
-def send_digest_to(
+def compose_digest_message(
     subscriber: SubscriberView,
     papers: list[dict[str, Any]],
     issue: int,
-) -> None:
-    """Renderiza y envia el digest a un solo suscriptor."""
-    unsubscribe_url = build_unsubscribe_url(subscriber.id)
-    manage_url = build_manage_url(subscriber.id)
+    *,
+    from_addr: str | None = None,
+    reply_to: str | None = None,
+    subscriptions_domain: str | None = None,
+    public_base_url: str | None = None,
+    unsubscribe_url: str | None = None,
+    manage_url: str | None = None,
+) -> EmailMessage:
+    """Render and compose the EmailMessage for one subscriber."""
+    resolved_from = FROM_ADDR if from_addr is None else from_addr
+    resolved_reply_to = REPLY_TO if reply_to is None else reply_to
+    resolved_domain = (
+        SUBSCRIPTIONS_DOMAIN if subscriptions_domain is None else subscriptions_domain
+    )
+    resolved_base_url = PUBLIC_BASE_URL if public_base_url is None else public_base_url
+    resolved_unsub = (
+        build_unsubscribe_url(subscriber.id)
+        if unsubscribe_url is None
+        else unsubscribe_url
+    )
+    resolved_manage = (
+        build_manage_url(subscriber.id) if manage_url is None else manage_url
+    )
     utc_date_iso = datetime.now(UTC).date().isoformat()
+    primary_cat = subscriber.categories[0] if subscriber.categories else ""
     context = {
         "date": date.today().strftime("%A, %d %b %Y"),  # weekday + date editorial
         "date_iso": date.today().isoformat(),  # for read time / archive links
         "papers": papers,
         "omitted": 0,
         "category_label": ", ".join(subscriber.categories),
-        "primary_category": subscriber.categories[0] if subscriber.categories else "",
+        "primary_category": primary_cat,
         "issue": issue,
         "subscriber_email": subscriber.email,
-        "unsubscribe_url": unsubscribe_url,
-        "manage_url": manage_url,
-        "view_in_browser_url": (
-            f"{PUBLIC_BASE_URL}/archive/{subscriber.categories[0]}/{utc_date_iso}"
-            if subscriber.categories
-            else f"{PUBLIC_BASE_URL}/preview"
-        ),
+        "unsubscribe_url": resolved_unsub,
+        "manage_url": resolved_manage,
+        "view_in_browser_url": edition_url(resolved_base_url, primary_cat, utc_date_iso),
         "read_time_min": max(1, len(papers) * 3),  # ~3 min per paper estimate
     }
     text_body = _env.get_template("digest.txt").render(**context)
     html_body = _env.get_template("digest.html").render(**context)
     msg = EmailMessage()
-    msg["From"] = FROM_ADDR
+    msg["From"] = resolved_from
     msg["To"] = subscriber.email
-    if REPLY_TO:
-        msg["Reply-To"] = REPLY_TO
+    if resolved_reply_to:
+        msg["Reply-To"] = resolved_reply_to
     msg["Subject"] = (
         f"The Daily Abstract No. {issue} - {date.today().isoformat()} - "
         f"{len(papers)} papers"
     )
-    msg["List-Id"] = f"The Daily Abstract <digest.{SUBSCRIPTIONS_DOMAIN}>"
+    msg["List-Id"] = f"The Daily Abstract <digest.{resolved_domain}>"
     # HTTPS one-click only (RFC 8058). No mailto: nothing reads that mailbox,
     # and the subject would expose the sequential subscriber id.
-    msg["List-Unsubscribe"] = f"<{unsubscribe_url}>"
+    msg["List-Unsubscribe"] = f"<{resolved_unsub}>"
     msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
     msg.set_content(text_body)
     msg.add_alternative(html_body, subtype="html")
-    with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as s:
-        if SMTP_USE_TLS:
-            s.starttls(context=ssl.create_default_context())
-        if SMTP_USER:
-            s.login(SMTP_USER, SMTP_PASS)
-        s.send_message(msg)
+    return msg
+
+
+def send_digest_to(
+    subscriber: SubscriberView,
+    papers: list[dict[str, Any]],
+    issue: int,
+    *,
+    mailer: Mailer | None = None,
+) -> None:
+    """Renderiza y envia el digest a un solo suscriptor."""
+    msg = compose_digest_message(subscriber, papers, issue)
+    if mailer is not None:
+        mailer.send(msg)
+    else:
+        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as s:
+            if SMTP_USE_TLS:
+                s.starttls(context=ssl.create_default_context())
+            if SMTP_USER:
+                s.login(SMTP_USER, SMTP_PASS)
+            s.send_message(msg)
     logger.info(
         "RESULT: email sent to sub id=%d with %d papers (No. %d)",
         subscriber.id, len(papers), issue,
     )
+
+
+def make_default_mailer() -> SmtpMailer:
+    """Build an SmtpMailer from environment configuration."""
+    return SmtpMailer(SmtpConfig.from_env())
