@@ -14,7 +14,7 @@ from typing import Any
 import schedule
 import subscriber_repo
 from archive_writer import ArchiveWriter
-from arxiv_client import fetch_papers
+from arxiv_client import FetchResult, fetch_rss_papers
 from daily_issue import (
     IssueReport,
     filter_within_retention,
@@ -43,6 +43,8 @@ logging.basicConfig(
 
 DIGEST_HOUR = os.environ.get("DIGEST_HOUR", "07:00")
 ARXIV_MAX_RESULTS = int(os.environ.get("ARXIV_MAX_RESULTS", "200"))
+ARXIV_RETRY_DELAY_MINUTES = int(os.environ.get("ARXIV_RETRY_DELAY_MINUTES", "60"))
+RETRY_JOB_TAG = "arxiv-retry"
 ALIVE_FILE = Path("/tmp/alive")  # noqa: S108  # Docker healthcheck sentinel inside container
 PUBLIC_PREVIEW_PATH = Path("/app/data/public_digest_preview.json")
 ARCHIVE_DIR = Path("/app/data/archive")
@@ -75,8 +77,14 @@ def _papers_for_subscriber(sub: Subscriber, raw: list[dict]) -> list[dict]:
     return select_papers_for_subscriber(sub, raw, get_unseen_for)
 
 
+# Kept as a module-level hook so tests can monkeypatch main.fetch_papers.
+fetch_papers = fetch_rss_papers
+
+
 class _ArxivAdapter:
-    def fetch(self, categories: list[str], max_results: int) -> list[dict[str, Any]]:
+    def fetch(
+        self, categories: list[str], max_results: int
+    ) -> FetchResult | list[dict[str, Any]]:
         return fetch_papers(categories, max_results=max_results)
 
 
@@ -116,11 +124,32 @@ class _HealthcheckAdapter:
         _ping_healthcheck(status, body=body)
 
 
-def run_digest() -> IssueReport:
+def _run_deferred_retry() -> object:
+    """Single deferred arXiv retry after a transient fetch failure."""
+    logger.info("INIT: running deferred arXiv retry")
+    try:
+        run_digest(allow_deferred_retry=False)
+    except Exception as exc:
+        logger.error("ERROR: deferred arXiv retry failed: %s", exc)
+    return schedule.CancelJob
+
+
+def _schedule_deferred_retry() -> None:
+    schedule.clear(RETRY_JOB_TAG)
+    schedule.every(ARXIV_RETRY_DELAY_MINUTES).minutes.do(_run_deferred_retry).tag(
+        RETRY_JOB_TAG
+    )
+    logger.warning(
+        "WARN: arXiv fetch failed; scheduled one retry in %d minutes",
+        ARXIV_RETRY_DELAY_MINUTES,
+    )
+
+
+def run_digest(*, allow_deferred_retry: bool = False) -> IssueReport:
     """Ciclo completo: 1 fetch arXiv -> N filtros/emails -> 1 finalize_issue."""
     translator = build_translation_service(subscriber_repo.DATA_DIR)
     archive = ArchiveWriter(ARCHIVE_DIR, PUBLIC_PREVIEW_PATH)
-    return run_daily_issue(
+    report = run_daily_issue(
         store=_RepoAdapter(),
         arxiv=_ArxivAdapter(),
         sender=_SenderAdapter(),
@@ -131,7 +160,11 @@ def run_digest() -> IssueReport:
         max_results=ARXIV_MAX_RESULTS,
         seed_subscriber_id=SEED_SUBSCRIBER_ID,
         retention_days=SEEN_RETENTION_DAYS,
+        ping_fail_on_fetch_error=not allow_deferred_retry,
     )
+    if allow_deferred_retry and report.status == "fetch_error":
+        _schedule_deferred_retry()
+    return report
 
 
 def catch_up_if_missed(now: datetime | None = None) -> bool:
@@ -167,7 +200,7 @@ def main() -> None:
             catch_up_if_missed()
         except Exception as exc:
             logger.error("ERROR: catch-up digest failed: %s", exc)
-    schedule.every().day.at(DIGEST_HOUR).do(run_digest)
+    schedule.every().day.at(DIGEST_HOUR).do(run_digest, allow_deferred_retry=True)
     logger.info("INIT: scheduler arrancado, proximo digest a las %s", DIGEST_HOUR)
     while True:
         schedule.run_pending()

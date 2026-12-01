@@ -14,6 +14,7 @@ import email_sender
 import main
 import pytest
 import subscriber_repo
+from arxiv_client import ArxivFetchError, FetchResult
 
 
 def arxiv_timestamp(days_ago: float) -> str:
@@ -333,18 +334,102 @@ def test_catch_up_does_nothing_before_the_hour(env, monkeypatch):
     assert FakeSMTP.sent == []
 
 
-def test_empty_arxiv_pings_fail_and_sends_nothing(env):
+def test_empty_arxiv_no_announcement_pings_ok_and_sends_nothing(env):
     add_subscriber(env, "ok@example.com")
     env["fetched"]["papers"] = []
 
-    main.run_digest()
+    report = main.run_digest()
 
+    assert report.status == "no_announcement"
+    assert FakeSMTP.sent == []
+    urls = [u for u, _ in env["pings"]]
+    assert urls == [
+        "https://hc.example/ping/abc/start",
+        "https://hc.example/ping/abc",
+    ]
+    assert b"status=no_announcement" in env["pings"][-1][1]
+
+
+def test_arxiv_fetch_error_pings_fail_and_sends_nothing(env, monkeypatch):
+    add_subscriber(env, "ok@example.com")
+
+    def boom(cats, max_results=0):
+        raise ArxivFetchError("HTTP 503")
+
+    monkeypatch.setattr(main, "fetch_papers", boom)
+    report = main.run_digest()
+
+    assert report.status == "fetch_error"
     assert FakeSMTP.sent == []
     urls = [u for u, _ in env["pings"]]
     assert urls == [
         "https://hc.example/ping/abc/start",
         "https://hc.example/ping/abc/fail",
     ]
+
+
+def test_archive_indexed_by_announce_date(env, monkeypatch):
+    add_subscriber(env, "ok@example.com")
+    monkeypatch.setattr(
+        main,
+        "fetch_papers",
+        lambda cats, max_results=0: FetchResult(
+            papers=list(PAPERS), announce_date="2026-11-28"
+        ),
+    )
+
+    main.run_digest()
+
+    assert (env["tmp"] / "archive" / "cs.DC" / "2026-11-28.json").is_file()
+
+
+def test_deferred_retry_scheduled_once_on_first_fetch_error(env, monkeypatch):
+    add_subscriber(env, "ok@example.com")
+    main.schedule.clear()
+    try:
+        monkeypatch.setattr(
+            main,
+            "fetch_papers",
+            lambda cats, max_results=0: (_ for _ in ()).throw(ArxivFetchError("503")),
+        )
+        report = main.run_digest(allow_deferred_retry=True)
+
+        assert report.status == "fetch_error"
+        # First failure schedules deferred retry and does NOT ping /fail yet.
+        assert [u for u, _ in env["pings"]] == ["https://hc.example/ping/abc/start"]
+        retry_jobs = main.schedule.get_jobs(main.RETRY_JOB_TAG)
+        assert len(retry_jobs) == 1
+
+        # Retry recovers -> sends digest, pings /ok, and cancels job.
+        monkeypatch.setattr(
+            main, "fetch_papers", lambda cats, max_results=0: list(PAPERS)
+        )
+        res = retry_jobs[0].job_func()
+        assert res is main.schedule.CancelJob
+        assert len(FakeSMTP.sent) == 1
+        assert env["pings"][-1][0] == "https://hc.example/ping/abc"
+    finally:
+        main.schedule.clear()
+
+
+def test_deferred_retry_second_failure_pings_fail(env, monkeypatch):
+    add_subscriber(env, "ok@example.com")
+    main.schedule.clear()
+    try:
+        monkeypatch.setattr(
+            main,
+            "fetch_papers",
+            lambda cats, max_results=0: (_ for _ in ()).throw(ArxivFetchError("503")),
+        )
+        main.run_digest(allow_deferred_retry=True)
+        retry_jobs = main.schedule.get_jobs(main.RETRY_JOB_TAG)
+        assert len(retry_jobs) == 1
+
+        res = retry_jobs[0].job_func()
+        assert res is main.schedule.CancelJob
+        assert env["pings"][-1][0] == "https://hc.example/ping/abc/fail"
+    finally:
+        main.schedule.clear()
 
 
 class _StopLoop(Exception):

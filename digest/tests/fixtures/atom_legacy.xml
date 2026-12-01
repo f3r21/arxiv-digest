@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>ArXiv Query: search_query=cat:cs.AI</title>
+  <entry>
+    <id>https://arxiv.org/abs/math/0601234v2</id>
+    <published>2026-11-29T18:00:00Z</published>
+    <title>  Old Style   Atom Paper </title>
+    <summary>  Atom summary
+      normalized. </summary>
+    <author><name>Eve Adams</name></author>
+    <category term="math.AG" />
+    <category term="cs.AI" />
+  </entry>
+  <entry>
+    <id>https://arxiv.org/abs/2611.55555v1</id>
+    <published>2026-11-30T10:00:00Z</published>
+    <title>Explicit PDF Link Paper</title>
+    <summary>Has explicit link.</summary>
+    <author><name>Frank Wu</name></author>
+    <link type="application/pdf" href="https://arxiv.org/pdf/2611.55555v1" />
+    <category term="cs.LG" />
+  </entry>
+</feed>

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 
+from arxiv_client import ArxivFetchError, FetchResult
 from email_sender import SubscriberView
 from filter_engine import apply_filters
 from subscriber_repo import Subscriber
@@ -23,7 +24,14 @@ class IssueReport:
     """Outcome summary of one daily digest run."""
 
     issue: int | None
-    status: Literal["no_subscribers", "no_papers", "ok", "partial_failure"]
+    status: Literal[
+        "no_subscribers",
+        "no_papers",
+        "no_announcement",
+        "fetch_error",
+        "ok",
+        "partial_failure",
+    ]
     sent_count: int
     failed_count: int
     total_papers_sent: int
@@ -31,7 +39,9 @@ class IssueReport:
 
 
 class ArxivSource(Protocol):
-    def fetch(self, categories: list[str], max_results: int) -> list[dict[str, Any]]: ...
+    def fetch(
+        self, categories: list[str], max_results: int
+    ) -> FetchResult | list[dict[str, Any]]: ...
 
 
 class SubscriberStore(Protocol):
@@ -62,7 +72,13 @@ class Healthcheck(Protocol):
 
 
 class ArchiveStore(Protocol):
-    def write_edition(self, papers: list[dict[str, Any]], issue: int) -> int: ...
+    def write_edition(
+        self,
+        papers: list[dict[str, Any]],
+        issue: int,
+        *,
+        date_str: str | None = None,
+    ) -> int: ...
     def write_public_preview(self, issue: int, papers: list[dict[str, Any]]) -> None: ...
 
 
@@ -158,6 +174,7 @@ def run_daily_issue(
     max_results: int = 200,
     seed_subscriber_id: int = 1,
     retention_days: int = 30,
+    ping_fail_on_fetch_error: bool = True,
 ) -> IssueReport:
     """Execute one complete daily digest run and return an IssueReport."""
     healthcheck.ping("start")
@@ -180,13 +197,34 @@ def run_daily_issue(
         len(subs),
         len(union_cats),
     )
-    raw = arxiv.fetch(union_cats, max_results=max_results)
-    if not raw:
-        logger.warning("WARN: arXiv devolvio 0 papers; no se envia digest")
-        healthcheck.ping("fail")
+    try:
+        fetched = arxiv.fetch(union_cats, max_results=max_results)
+    except ArxivFetchError as exc:
+        logger.error("ERROR: arXiv fetch failed: %s", exc)
+        if ping_fail_on_fetch_error:
+            healthcheck.ping("fail", body=f"error=arxiv_fetch {exc}")
         return IssueReport(
             issue=None,
-            status="no_papers",
+            status="fetch_error",
+            sent_count=0,
+            failed_count=0,
+            total_papers_sent=0,
+            pruned_seen=0,
+        )
+
+    if isinstance(fetched, FetchResult):
+        raw = fetched.papers
+        announce_date = fetched.announce_date
+    else:
+        raw = fetched
+        announce_date = None
+
+    if not raw:
+        logger.info("RESULT: sin anuncio de arXiv hoy (feed vacio sin error); skip")
+        healthcheck.ping("ok", body="status=no_announcement")
+        return IssueReport(
+            issue=None,
+            status="no_announcement",
             sent_count=0,
             failed_count=0,
             total_papers_sent=0,
@@ -196,7 +234,7 @@ def run_daily_issue(
     # Reserve the issue number once raw papers are fetched: it numbers the public
     # archive edition even if 0 subscribers match after filtering.
     issue = store.next_issue_number()
-    archive.write_edition(raw, issue)
+    archive.write_edition(raw, issue, date_str=announce_date)
     candidates = filter_within_retention(raw, retention_days=retention_days)
 
     picker = select_fn or (
