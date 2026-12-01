@@ -1,25 +1,27 @@
 """The listener's own SQLite DB: idempotency (replies_processed) and sent-reply log for caps."""
 
-import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 DATA_DIR = Path("/app/data")
 DB_PATH = DATA_DIR / "replies_processed.db"
-LAST_DIGEST_JSON = DATA_DIR / "last_digest.json"
+BUSY_TIMEOUT_S = 10.0
 
 
 @contextmanager
 def _conn() -> Iterator[sqlite3.Connection]:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(DB_PATH)
+    c = sqlite3.connect(DB_PATH, timeout=BUSY_TIMEOUT_S)
+    c.execute("PRAGMA journal_mode=WAL")
     try:
         yield c
         c.commit()
+    except BaseException:
+        c.rollback()
+        raise
     finally:
         c.close()
 
@@ -97,10 +99,3 @@ def count_replies_sent(day: str, subscriber_id: int | None = None) -> int:
                 (day, subscriber_id),
             ).fetchone()
     return int(row[0])
-
-
-def get_last_digest_papers() -> list[dict[str, Any]]:
-    """Read the legacy single-user digest snapshot. Empty if none was ever sent."""
-    if not LAST_DIGEST_JSON.exists():
-        return []
-    return json.loads(LAST_DIGEST_JSON.read_text())

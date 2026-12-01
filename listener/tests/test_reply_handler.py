@@ -1,0 +1,192 @@
+"""Direct tests for reply_handler.ReplyHandler without monkeypatching."""
+
+import smtplib
+import sqlite3
+from datetime import UTC, datetime
+from typing import Any
+
+import requests
+from reply_handler import ReplyCaps, ReplyHandler, ReplyOutcome
+from subscriber_repo import Subscriber
+
+
+class _InMemoryInbox:
+    def __init__(self) -> None:
+        self.messages: list[dict[str, Any]] = []
+        self.bodies: dict[str, str] = {}
+        self.deleted: list[str] = []
+        self.body_calls: list[str] = []
+
+    def add(self, msg_id: str, sender: str, body: str, subject: str = "No. 1") -> None:
+        self.messages.append({"id": msg_id, "sender": sender, "subject": subject})
+        self.bodies[msg_id] = body
+
+    def verify_private(self) -> None:
+        pass
+
+    def list_messages(self) -> list[dict[str, Any]]:
+        return list(self.messages)
+
+    def fetch_body(self, msg_id: str) -> str:
+        self.body_calls.append(msg_id)
+        return self.bodies[msg_id]
+
+    def delete_message(self, msg_id: str) -> None:
+        self.deleted.append(msg_id)
+
+
+class _FakeSubscribers:
+    def __init__(self, subs: dict[str, Subscriber], snapshots: dict[int, list[dict]]) -> None:
+        self._subs = subs
+        self._snapshots = snapshots
+        self.raise_on_lookup: BaseException | None = None
+
+    def find_by_email(self, email: str) -> Subscriber | None:
+        if self.raise_on_lookup is not None:
+            raise self.raise_on_lookup
+        return self._subs.get(email)
+
+    def get_last_digest_for(self, subscriber_id: int) -> list[dict[str, Any]]:
+        return list(self._snapshots.get(subscriber_id, []))
+
+
+class _InMemoryReplies:
+    def __init__(self) -> None:
+        self.processed: set[str] = set()
+        self.sent: list[tuple[str, int, str]] = []
+
+    def is_processed(self, msg_id: str) -> bool:
+        return msg_id in self.processed
+
+    def mark_processed(self, msg_id: str) -> None:
+        self.processed.add(msg_id)
+
+    def record_reply_sent(self, msg_id: str, subscriber_id: int, when: datetime) -> None:
+        self.sent.append((msg_id, subscriber_id, when.astimezone(UTC).date().isoformat()))
+        self.processed.add(msg_id)
+
+    def count_replies_sent(self, day: str, subscriber_id: int | None = None) -> int:
+        return sum(
+            1
+            for _, sid, d in self.sent
+            if d == day and (subscriber_id is None or sid == subscriber_id)
+        )
+
+
+class _InMemorySender:
+    def __init__(self, fail_with: BaseException | None = None) -> None:
+        self.outbox: list[dict[str, Any]] = []
+        self.fail_with = fail_with
+
+    def send(self, **kwargs: Any) -> None:
+        if self.fail_with is not None:
+            raise self.fail_with
+        self.outbox.append(kwargs)
+
+
+class _FakeLinks:
+    def manage_url(self, subscriber_id: int) -> str:
+        return f"https://example.test/manage?id={subscriber_id}"
+
+    def unsubscribe_url(self, subscriber_id: int) -> str:
+        return f"https://example.test/unsub?id={subscriber_id}"
+
+
+def _make_handler(
+    *,
+    inbox: _InMemoryInbox,
+    subscribers: _FakeSubscribers,
+    replies: _InMemoryReplies | None = None,
+    sender: _InMemorySender | None = None,
+    caps: ReplyCaps | None = None,
+) -> ReplyHandler:
+    return ReplyHandler(
+        inbox=inbox,
+        subscribers=subscribers,
+        replies=replies or _InMemoryReplies(),
+        sender=sender or _InMemorySender(),
+        links=_FakeLinks(),
+        caps=caps or ReplyCaps(per_sub=2, global_daily=5),
+        transient_errors=(sqlite3.OperationalError, requests.RequestException),
+    )
+
+
+def test_all_reply_outcomes():
+    now = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+    sub = Subscriber(id=1, email="ana@example.com")
+    sub_no_snap = Subscriber(id=2, email="nosnap@example.com")
+    snapshot = [{"arxiv_id": "2611.00001", "title": "Paper One"}]
+    subs = _FakeSubscribers(
+        {"ana@example.com": sub, "nosnap@example.com": sub_no_snap},
+        {1: snapshot},
+    )
+
+    inbox = _InMemoryInbox()
+    inbox.add("m-unknown", "stranger@example.com", "1")
+    inbox.add("m-nonum", "ana@example.com", "thanks!")
+    inbox.add("m-nosnap", "nosnap@example.com", "1")
+    inbox.add("m-oor", "ana@example.com", "9")
+    inbox.add("m-ok", "ana@example.com", "1")
+
+    replies = _InMemoryReplies()
+    sender = _InMemorySender()
+    handler = _make_handler(inbox=inbox, subscribers=subs, replies=replies, sender=sender)
+
+    outcomes = handler.poll_once(now=now)
+    assert outcomes == [
+        ReplyOutcome.UNKNOWN_SENDER,
+        ReplyOutcome.NO_NUMBERS,
+        ReplyOutcome.NO_SNAPSHOT,
+        ReplyOutcome.OUT_OF_RANGE,
+        ReplyOutcome.REPLIED,
+    ]
+    # Body was NOT fetched for unknown sender
+    assert "m-unknown" not in inbox.body_calls
+    assert len(sender.outbox) == 1
+    assert handler.handle_message({"id": "m-ok", "sender": "ana@example.com"}, now) == (
+        ReplyOutcome.ALREADY_PROCESSED
+    )
+
+
+def test_cap_reached_smtp_failed_transient_and_terminal_outcomes():
+    now = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+    sub = Subscriber(id=1, email="ana@example.com")
+    subs = _FakeSubscribers({"ana@example.com": sub}, {1: [{"arxiv_id": "1", "title": "T"}]})
+    replies = _InMemoryReplies()
+    replies.record_reply_sent("prev", 1, now)
+
+    inbox = _InMemoryInbox()
+    inbox.add("m-cap", "ana@example.com", "1")
+    handler_cap = _make_handler(
+        inbox=inbox,
+        subscribers=subs,
+        replies=replies,
+        caps=ReplyCaps(per_sub=1, global_daily=5),
+    )
+    assert handler_cap.poll_once(now=now) == [ReplyOutcome.CAP_REACHED]
+    assert inbox.body_calls == []
+
+    inbox2 = _InMemoryInbox()
+    inbox2.add("m-smtp", "ana@example.com", "1")
+    handler_smtp = _make_handler(
+        inbox=inbox2,
+        subscribers=subs,
+        sender=_InMemorySender(fail_with=smtplib.SMTPDataError(554, b"rejected")),
+    )
+    assert handler_smtp.poll_once(now=now) == [ReplyOutcome.SMTP_FAILED]
+
+    subs.raise_on_lookup = sqlite3.OperationalError("database is locked")
+    inbox3 = _InMemoryInbox()
+    inbox3.add("m-lock", "ana@example.com", "1")
+    replies3 = _InMemoryReplies()
+    handler_lock = _make_handler(inbox=inbox3, subscribers=subs, replies=replies3)
+    assert handler_lock.poll_once(now=now) == [ReplyOutcome.TRANSIENT_ERROR]
+    assert not replies3.is_processed("m-lock")
+
+    subs.raise_on_lookup = RuntimeError("unexpected bug")
+    inbox4 = _InMemoryInbox()
+    inbox4.add("m-err", "ana@example.com", "1")
+    replies4 = _InMemoryReplies()
+    handler_err = _make_handler(inbox=inbox4, subscribers=subs, replies=replies4)
+    assert handler_err.poll_once(now=now) == [ReplyOutcome.TERMINAL_ERROR]
+    assert replies4.is_processed("m-err")

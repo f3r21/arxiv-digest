@@ -26,10 +26,10 @@ class Subscriber:
 
 @contextmanager
 def _conn() -> Iterator[sqlite3.Connection]:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    c = sqlite3.connect(DB_PATH, timeout=BUSY_TIMEOUT_S)
+    uri = f"{DB_PATH.resolve().as_uri()}?mode=ro"
+    c = sqlite3.connect(uri, uri=True, timeout=BUSY_TIMEOUT_S)
     try:
-        c.execute("PRAGMA journal_mode=WAL")
+        c.execute("PRAGMA query_only = ON")
         c.row_factory = sqlite3.Row
         yield c
     finally:
@@ -42,7 +42,7 @@ def _is_missing_table(exc: sqlite3.OperationalError) -> bool:
 
 def find_by_email(email: str) -> Subscriber | None:
     email_norm = (email or "").strip().lower()
-    if not email_norm:
+    if not email_norm or not DB_PATH.exists():
         return None
     try:
         with _conn() as c:
@@ -61,6 +61,8 @@ def find_by_email(email: str) -> Subscriber | None:
 
 
 def get_last_digest_for(subscriber_id: int) -> list[dict[str, Any]]:
+    if not DB_PATH.exists():
+        return []
     try:
         with _conn() as c:
             row = c.execute(
