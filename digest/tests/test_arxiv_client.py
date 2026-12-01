@@ -8,7 +8,9 @@ Regressions:
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from arxiv_client import _build_search_query, _fetch_with_retry
+import arxiv_client
+import pytest
+from arxiv_client import _build_search_query, _fetch_with_retry, fetch_papers
 
 
 def test_single_category_no_parens() -> None:
@@ -71,3 +73,50 @@ def test_fetch_with_retry_exhausts_all_retries() -> None:
             feed = _fetch_with_retry("http://test")
             assert feed is bad
             assert m.call_count == 4  # 1 inicial + 3 retries
+
+
+def test_fetch_papers_parses_entries_and_normalizes_whitespace():
+    class _Link(dict):
+        @property
+        def href(self) -> str:
+            return str(self["href"])
+
+    entry = SimpleNamespace(
+        id="https://arxiv.org/abs/2405.10234v2",
+        title="  Scaling\n  Transformers  ",
+        summary="  We  study\tscaling laws. ",
+        authors=[SimpleNamespace(name="Alice"), SimpleNamespace(name="Bob")],
+        published="2026-11-30T00:00:00Z",
+        links=[_Link({"type": "application/pdf", "href": "https://arxiv.org/pdf/2405.10234v2"})],
+        tags=[SimpleNamespace(term="cs.LG"), SimpleNamespace(term="cs.AI")],
+    )
+    fallback_entry = SimpleNamespace(
+        id="https://arxiv.org/abs/2405.99999v1",
+        title="No PDF Link",
+        summary="Summary.",
+        authors=[SimpleNamespace(name="Carol")],
+        published="2026-11-30T00:00:00Z",
+        links=[],
+        tags=[SimpleNamespace(term="cs.AI")],
+    )
+    fake_feed = SimpleNamespace(bozo=False, entries=[entry, fallback_entry])
+    with patch("arxiv_client._fetch_with_retry", return_value=fake_feed):
+        papers = fetch_papers(["cs.LG", "cs.AI"], max_results=10)
+
+    assert len(papers) == 2
+    assert papers[0]["arxiv_id"] == "2405.10234"
+    assert papers[0]["title"] == "Scaling Transformers"
+    assert papers[0]["abstract"] == "We study scaling laws."
+    assert papers[0]["authors"] == ["Alice", "Bob"]
+    assert papers[0]["categories"] == ["cs.LG", "cs.AI"]
+    assert papers[0]["pdf_url"] == "https://arxiv.org/pdf/2405.10234v2"
+    assert papers[1]["pdf_url"] == "http://arxiv.org/pdf/2405.99999.pdf"
+
+
+def test_fetch_papers_requires_categories():
+    with pytest.raises(ValueError, match="al menos una categoria"):
+        fetch_papers([])
+
+
+def test_user_agent_has_no_hardcoded_personal_email():
+    assert "99bigdatacloud" not in arxiv_client.USER_AGENT

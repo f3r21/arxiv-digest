@@ -10,7 +10,16 @@ already processed before paying for their body (Mailsac bills every API call).
     recipient str  - recipient email (the inbox itself)
 """
 
-from typing import Protocol
+from typing import Protocol, TypedDict
+
+
+class InboxMessage(TypedDict):
+    """Normalized metadata returned by InboxBackend.list_messages."""
+
+    id: str
+    subject: str
+    sender: str
+    recipient: str
 
 
 class InboxBackend(Protocol):
@@ -20,7 +29,7 @@ class InboxBackend(Protocol):
         """Raise unless the inbox is private to this deployment. Called once at startup."""
         ...
 
-    def list_messages(self) -> list[dict]:
+    def list_messages(self) -> list[InboxMessage]:
         """Return message metadata (no body). Raises on network or HTTP errors."""
         ...
 

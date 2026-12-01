@@ -297,3 +297,28 @@ def test_archive_writer_blocks_path_traversal(tmp_path):
     )
     assert written == 1
     assert (tmp_path / "archive" / "cs.AI" / "2026-11-30.json").is_file()
+
+
+def test_run_daily_issue_zero_matched_subscribers_still_records_archive(
+    tmp_path, sample_papers
+):
+    store = _SqliteStore(tmp_path / "subscribers.db")
+    store.add_subscriber("math@example.com", ["math.AG"])
+    hc = _FakeHealthcheck()
+    sender = _InMemorySender()
+
+    report = run_daily_issue(
+        store=store,
+        arxiv=_FakeArxiv(sample_papers),
+        sender=sender,
+        archive=ArchiveWriter(tmp_path / "archive", tmp_path / "preview.json"),
+        healthcheck=hc,
+    )
+
+    assert report.status == "ok"
+    assert report.issue == 1
+    assert report.sent_count == 0
+    assert report.total_papers_sent == 0
+    assert sender.sent == []
+    assert (tmp_path / "archive" / "cs.DC").is_dir()
+    assert hc.pings[-1][0] == "ok"

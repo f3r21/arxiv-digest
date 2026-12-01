@@ -164,3 +164,33 @@ def test_mailhog_fetches_body_by_id(monkeypatch):
     )
 
     assert backend.fetch_body("abc") == "1 3"
+
+
+def test_mailhog_skips_malformed_item_without_dropping_valid_ones(monkeypatch, caplog):
+    http = FakeHTTP({
+        "http://mh/api/v2/messages": FakeResponse(
+            json_data={
+                "items": [
+                    {"ID": "bad"},
+                    {
+                        "ID": "good",
+                        "From": {"Mailbox": "ana", "Domain": "example.com"},
+                        "To": [{"Mailbox": "replies", "Domain": "local"}],
+                        "Content": {"Headers": {"Subject": ["Re: No. 1"]}},
+                    },
+                ]
+            }
+        ),
+    })
+    monkeypatch.setattr("inbox.mailhog.requests.get", http.get)
+    backend = MailhogBackend(
+        list_url="http://mh/api/v2/messages",
+        message_url="http://mh/api/v1/messages",
+        self_addr="digest@local",
+    )
+
+    with caplog.at_level(logging.WARNING, logger="listener"):
+        msgs = backend.list_messages()
+
+    assert [m["id"] for m in msgs] == ["good"]
+    assert any("malformed MailHog item" in r.getMessage() for r in caplog.records)

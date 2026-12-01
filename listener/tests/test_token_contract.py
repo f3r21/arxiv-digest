@@ -53,3 +53,17 @@ def test_golden_manage_url(monkeypatch):
     assert URLSafeTimedSerializer(GOLDEN_SECRET, salt="manage").loads(
         GOLDEN_MANAGE_TOKEN
     ) == GOLDEN_SUB_ID
+
+
+def test_subscriber_links_class_uses_injected_config(monkeypatch):
+    monkeypatch.setattr(TimestampSigner, "get_timestamp", lambda self: GOLDEN_TS)
+    links = tokens.SubscriberLinks(GOLDEN_SECRET, "https://example.test/")
+
+    assert (
+        links.unsubscribe_url(GOLDEN_SUB_ID)
+        == f"https://example.test/unsubscribe?token={GOLDEN_UNSUB_TOKEN}"
+    )
+    assert (
+        links.manage_url(GOLDEN_SUB_ID)
+        == f"https://example.test/manage?token={GOLDEN_MANAGE_TOKEN}"
+    )

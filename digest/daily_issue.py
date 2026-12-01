@@ -193,6 +193,8 @@ def run_daily_issue(
             pruned_seen=0,
         )
 
+    # Reserve the issue number once raw papers are fetched: it numbers the public
+    # archive edition even if 0 subscribers match after filtering.
     issue = store.next_issue_number()
     archive.write_edition(raw, issue)
     candidates = filter_within_retention(raw, retention_days=retention_days)

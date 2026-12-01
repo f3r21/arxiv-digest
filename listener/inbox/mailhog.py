@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 import requests
 
+from .base import InboxMessage
+
 logger = logging.getLogger("listener")
 
 
@@ -38,18 +40,23 @@ class MailhogBackend:
     def verify_private(self) -> None:
         """Nothing to verify: MailHog is a local dev inbox."""
 
-    def list_messages(self) -> list[dict]:
+    def list_messages(self) -> list[InboxMessage]:
         r = requests.get(self.list_url, timeout=5)
         r.raise_for_status()
-        out: list[dict] = []
+        out: list[InboxMessage] = []
         for m in r.json().get("items", []):
-            to_addrs = [t["Mailbox"] + "@" + t["Domain"] for t in m["To"]]
-            from_mb = m["From"]["Mailbox"] + "@" + m["From"]["Domain"]
-            if from_mb == self.self_addr:
+            try:
+                to_addrs = [t["Mailbox"] + "@" + t["Domain"] for t in m["To"]]
+                from_mb = m["From"]["Mailbox"] + "@" + m["From"]["Domain"]
+                if from_mb == self.self_addr:
+                    continue
+                subject = m["Content"]["Headers"].get("Subject", [""])[0]
+                msg_id = m["ID"]
+            except (KeyError, IndexError, TypeError) as exc:
+                logger.warning("WARN: skipping malformed MailHog item: %s", exc)
                 continue
-            subject = m["Content"]["Headers"].get("Subject", [""])[0]
             out.append({
-                "id": m["ID"],
+                "id": msg_id,
                 "subject": subject,
                 "sender": from_mb,
                 "recipient": to_addrs[0] if to_addrs else "",
