@@ -12,8 +12,8 @@ entre todas las **155 categorías oficiales de arXiv** (cs.\*, math.\*,
 stat.\*, etc.) o usa **presets curados** (Machine Learning, Distributed
 Systems, Theory, NLP, Computer Vision, Security, Robotics).
 
-- **Producto en vivo:** `https://arxivdaily.ignorelist.com` (Oracle Cloud
-  Free Tier, AMD E2.1.Micro, 1 GB RAM)
+- **Producto:** corrió de mayo a diciembre de 2026 en `https://arxivdaily.ignorelist.com` (Oracle Cloud
+  Free Tier, AMD E2.1.Micro, 1 GB RAM). Hoy está apagado.
 - **Repo:** open source, MIT, self-hosteable end-to-end gratis
 - **Stack:** 5 contenedores Docker en dev / 4 en prod (FastAPI + Caddy + Jinja + SQLite),
   ~165 MB de RAM en idle
